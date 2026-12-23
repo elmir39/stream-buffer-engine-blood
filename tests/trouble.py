@@ -24,7 +24,6 @@ def playlist(first, names, target=2, tags={}, ended=False):
 
 
 def live(age, tag="hi", size=6, start=6, offset=0, **more):
-    """A live playlist: `start` segments at first, one more every two seconds, the last `size` listed."""
     newest = min(int(age // 2) + start, 60)
     first = max(newest - size, 0)
     return playlist(first + offset, [f"{tag}{i}.ts" for i in range(first, newest)], **more)
@@ -35,7 +34,6 @@ def media(path):
 
 
 def make():
-    """Adds to the usual test video: a clock that jumps ahead a minute at segment 10, and sound alone."""
     if not os.path.exists(f"{MEDIA}/lo59.ts"): os.makedirs(MEDIA, exist_ok=True); live_server.make(MEDIA)
     if os.path.exists(f"{MEDIA}/sound59.ts"): return
     def cut(*args): subprocess.run([FFMPEG, "-loglevel", "error", "-y", *args], check=True)
@@ -46,7 +44,6 @@ def make():
 
 
 class Server:
-    """Answers with `route(path, age)`: text or bytes, an error number, or None to hang up."""
     def __init__(self, route):
         self.began, self.sent = None, []
         outer = self
@@ -71,7 +68,6 @@ class Server:
 
 
 def play(route, script, settings={}, env={}, link=None, watch=None):
-    """Runs one script. Returns what the app said at each `say`, the server, and the settings it saved."""
     server = Server(route)
     with silent_home(settings) as home:
         script = (OPEN.replace("{url}", link or server.url) + script).replace("{url}", server.url).replace("BAR", BAR)
@@ -88,7 +84,6 @@ def lag(s, t): return t - s[t]["pos"]
 
 
 def outage():
-    """The video files fail for eight seconds while the playlist goes on listing them."""
     s, server, _ = play(lambda p, age: (503 if 6 < age < 14 else media(p)) if p.endswith(".ts") else live(age, size=10, start=10),
         "4 say\n4.1 key space\n14 say\n18 say\n18.1 key space\n19 say\n35 say\n35.1 quit")
     missing = [i for i in range(24) if f"hi{i}.ts" not in server.sent]
@@ -98,13 +93,11 @@ def outage():
 
 
 def refused():
-    """The playlist works, but the video files are a web page."""
     s, _, _ = play(lambda p, age: "<html>log in</html>" if p.endswith(".ts") else live(age), "8 say\n20 say\n20.1 quit")
     assert s[20]["stage"].startswith("failed") and s[8]["trouble"], "nobody was told"
 
 
 def recording():
-    """A long recording with a limit of one minute, watched here and there."""
     most = [0]
     def watch(home, app):
         while app.poll() is None: most[0] = max(most[0], 2 * sum(f.endswith(".ts") for f in files(home))); time.sleep(0.2)
@@ -116,14 +109,12 @@ def recording():
 
 
 def cuts():
-    """An ad break or a restarted encoder every ten seconds must not add up to a longer delay."""
     tags = {i: ["#EXT-X-DISCONTINUITY"] for i in range(0, 60, 5)}
     s, _, _ = play(lambda p, age: media(p) if p.endswith(".ts") else live(age, tags=tags), "5 key space\n12 key space\n14 say\n49 say\n49.1 quit")
     assert near(lag(s, 49), lag(s, 14)), f"the delay grew by {lag(s, 49) - lag(s, 14):.1f} s"
 
 
 def renumbered():
-    """Every quality has its own segment numbers, and later the stream restarts from 0."""
     def route(p, age):
         if p.endswith(".ts"): return media(p)
         if p == "x.m3u8": return MASTER
@@ -140,19 +131,16 @@ def renumbered():
 
 
 def leap():
-    """The encoder's clock jumps ahead a minute, and nothing in the playlist says so."""
     s, _, _ = play(lambda p, age: media(p) if p.endswith(".ts") else live(age, "leap"), "9 say\n33 say\n33.1 quit")
     assert near(s[33]["pos"] - s[9]["pos"], 24, 2.5) and not s[33]["holding"], "playback didn't get past the jump"
 
 
 def sound():
-    """A stream without a picture has to pause too."""
     s, _, _ = play(lambda p, age: media(p) if p.endswith(".ts") else live(age, "sound"), "4 key space\n6 say\n14 say\n14.1 key space\n18 say\n18.1 quit")
     assert near(s[14]["pos"], s[6]["pos"], 0.05) and s[18]["pos"] > s[14]["pos"] + 2, "it didn't pause, or didn't go on"
 
 
 def lookups():
-    """Two links whose lookup hangs must not hold up a third."""
     with tempfile.TemporaryDirectory() as tools:
         with open(f"{tools}/yt-dlp", "w") as f: f.write("#!/bin/sh\nexec sleep 40\n")
         os.chmod(f"{tools}/yt-dlp", 0o755)
@@ -163,7 +151,6 @@ def lookups():
 
 
 def hands():
-    """Double clicks, the volume bar at its silent end, and capitals."""
     route = lambda p, age: media(p) if p.endswith(".ts") else live(age, size=20, start=20)
     s, _, _ = play(route, """
         4 say\n4.1 at 0.5 root/video\n4.2 at 0.5 root/video\n6 say\n7 wake\n7.1 at 0 BAR/buttons/volume\n8 say\n8.05 key left\n9 say

@@ -184,7 +184,7 @@ fn read_hub(mut app: App, h: sbe.engine.Hub) {
     if h.gen == 0 { return }
     app.stage = if app.no_player { .Failed { why: "VLC wasn't found. Install it in your Applications folder, then open this app again." } } else { h.stage.clone() }
     app.title = h.title.clone()
-    let problem = if h.snag is .Some(_) { h.snag.clone() } else { h.trouble.clone() }
+    let problem = if h.download_trouble is .Some(_) { h.download_trouble.clone() } else { h.playlist_trouble.clone() }
     app.trouble = if problem is .Some(why) { .Some("$why Trying again…") } else { .None }
     if app.qualities.len() != h.qualities.len() { app.qualities = h.qualities.clone() }
     app.quality = if h.chosen is .Some(ix) && ix < h.qualities.len() { h.qualities[ix].label() } else { "" }

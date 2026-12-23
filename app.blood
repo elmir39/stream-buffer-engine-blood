@@ -30,7 +30,6 @@ pub enum Act {
     Feed { feed: Feed }
     Pause { on: bool }
     Volume
-    /// Plays a little faster than normal, or at normal speed.
     Hurry { on: bool }
     Close
     Save
@@ -130,17 +129,12 @@ pub struct App {
     seen_at: f64 = 0.0
     seen_ms: u64 = 0
     stumbles: u64 = 0
-    /// How far the viewer's place is behind the clock on the wall, in seconds, while playing normally.
-    lag: Option<f64> = .None
-    /// The lag to return to after the player had to be reopened.
-    lag_goal: Option<f64> = .None
-    /// The lag before the last click on the video, which may turn out to be half of a double click.
-    lag_clicked: Option<f64> = .None
-    /// Whether that click paused or resumed.
-    clicked: bool = false
+    clock_lag_s: Option<f64> = .None
+    clock_lag_goal_s: Option<f64> = .None
+    clock_lag_before_click_s: Option<f64> = .None
+    last_click_toggled: bool = false
     told_hurry: bool = false
-    /// Where playback left off when it reached the end of a run.
-    left_at: Option<f64> = .None
+    last_run_ended_at: Option<f64> = .None
     image: ui.ImageId = ui.ImageId.none()
     frame_w: f32 = 16.0
     frame_h: f32 = 9.0
@@ -150,14 +144,10 @@ pub struct App {
 const HOLD_BELOW: f64 = 1.0
 /// and goes on once this much is saved.
 const HOLD_UNTIL: f64 = 2.5
-/// A player that shows no progress for this long, on top of the length of the segment, is reopened.
 const STUCK_MS: u64 = 5000
-/// A video clock that gets this many seconds ahead of real time has jumped.
-const LEAP: f64 = 3.0
-/// A lag this close to the goal, in seconds, is as good as there.
-const LAG_SLACK: f64 = 0.05
-/// A lag further off than this isn't made up for. The Mac was asleep, for example.
-const LAG_LOST: f64 = 15.0
+const CLOCK_LEAP_S: f64 = 3.0
+const LAG_SLACK_S: f64 = 0.05
+const LAG_BEYOND_REPAIR_S: f64 = 15.0
 /// A player that got this far, in seconds, is working again.
 const HEALTHY_AFTER: f64 = 8.0
 const HIDE_MS: u64 = 2800
@@ -198,8 +188,7 @@ fn App.watch(mut a: App, text: str) {
     }
     a.settings.remember(link)
     a.field = link.clone()
-    // Opening the stream that is already open would delete what is saved of it.
-    if link == a.link && (a.stage is .Finding || a.stage is .Running) && !(a.play is .Finished) {
+    if a.has_open(link) {
         a.acts.push(.Save)
         a.come_back()
         return
@@ -221,28 +210,30 @@ fn App.watch(mut a: App, text: str) {
     a.hover = .None
     a.notice = .None
     a.stumbles = 0
-    a.lag = .None
-    a.lag_goal = .None
-    a.left_at = .None
+    a.clock_lag_s = .None
+    a.clock_lag_goal_s = .None
+    a.last_run_ended_at = .None
     a.image = ui.ImageId.none()
     a.acts.push(.Close)
     a.acts.push(.Load { link })
     a.acts.push(.Save)
 }
 
+fn App.has_open(a: App, link: str) -> bool { link == a.link && (a.stage is .Finding || a.stage is .Running) && !(a.play is .Finished) }
+
 fn App.come_back(mut a: App) {
     if a.stage is .Idle { return }
     a.home = false
     a.paused = false
-    // The first screen may have hidden the message by now.
-    if a.play is .Waiting { show: false, .. } { a.say(PLACE_DELETED) }
+    let place_deleted_while_away = a.play is .Waiting { show: false, .. }
+    if place_deleted_while_away { a.say(PLACE_DELETED) }
 }
 
 /// Moves the viewer to segment `ix`.
 fn App.jump(mut a: App, t: Timeline, ix: u64, show: bool) {
-    a.lag = .None
-    a.lag_goal = .None
-    a.left_at = .None
+    a.clock_lag_s = .None
+    a.clock_lag_goal_s = .None
+    a.last_run_ended_at = .None
     a.play = .Waiting { id: t.entries[ix].id, show }
     a.pos = t.entries[ix].start
     a.holding = false
@@ -267,12 +258,12 @@ pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
         .Home => { a.home = true; a.menu = .None; a.paused = true; a.scrub = .None }
         .Return => a.come_back()
         .Toggle => if a.play is .Finished { a.paused = false; a.seek(t, t.first()) } else if started { a.paused = !a.paused; a.notice_ms = a.now_ms }
-        .Click { twice } => if twice && !a.clicked { () } else if a.menu is .Quality { a.menu = .None; a.clicked = false } else if started && !(a.play is .Finished) {
-            if !twice { a.lag_clicked = a.usual_lag() }
-            a.clicked = !twice
+        .Click { twice } => if twice && !a.last_click_toggled { () } else if a.menu is .Quality { a.menu = .None; a.last_click_toggled = false } else if started && !(a.play is .Finished) {
+            if !twice { a.clock_lag_before_click_s = a.usual_lag() }
+            a.last_click_toggled = !twice
             a.paused = !a.paused
             a.notice_ms = a.now_ms
-            if twice && !a.paused { a.lag_goal = a.lag_clicked }
+            if twice && !a.paused { a.clock_lag_goal_s = a.clock_lag_before_click_s }
         }
         .Skip { forward } => if started {
             let step = a.settings.skip_seconds.to_f64()
@@ -284,7 +275,7 @@ pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
         }
         .ScrubCancel => a.scrub = .None
         .Hover { at } => a.hover = match at { .Some(r) => .Some(a.range.first + r * (a.range.end - a.range.first)), .None => .None }
-        .GoLive => if t.live_index() is .Some(ix) && started && t.live {
+        .GoLive => if t.live_index() is .Some(ix) && started && !t.recording {
             a.paused = false
             if t.entries[ix].start > a.pos { a.jump(t, ix, true) }
         }
@@ -355,7 +346,7 @@ pub fn App.tick(mut a: App, t: Timeline, r: sbe.player.Report, now_ms: u64) {
         _ => ()
     }
     let edge = t.entries[t.live_index() ?? 0].start
-    a.range = Range { first: t.first(), end: t.end, edge, at_live: t.is_live(a.pos), live: t.live, ended: t.ended, saved: t.saved(), bytes: t.bytes() }
+    a.range = Range { first: t.first(), end: t.end, edge, at_live: t.is_live(a.pos), live: !t.recording, ended: t.ended, saved: t.saved(), bytes: t.bytes() }
 }
 
 fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {
@@ -382,8 +373,8 @@ fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {
     a.told_feed = .Some(feed)
     a.told_pause = a.paused
     a.told_hurry = false
-    if a.left_at is .Some(from) && a.pos - from > 0.5 { a.say("The app couldn't save ${sbe.view.clock(a.pos - from + 0.5)} of the stream, so you moved past it.") }
-    a.left_at = .None
+    if a.last_run_ended_at is .Some(from) && a.pos - from > 0.5 { a.say("The app couldn't save ${sbe.view.clock(a.pos - from + 0.5)} of the stream, so you moved past it.") }
+    a.last_run_ended_at = .None
     a.seen_at = 0.0
     a.seen_ms = a.now_ms
     a.acts.push(.Open { id, feed, pause: a.paused })
@@ -402,7 +393,7 @@ fn App.run(mut a: App, t: Timeline, r: sbe.player.Report, id: u64, base: f64) {
     if r.state is .None { return }
     if r.state is .Failed { a.stumble(t); return }
     let moved = r.at != a.seen_at
-    if a.seen_at > 0.0 && r.at - a.seen_at > since(a.now_ms, a.seen_ms).to_f64() / 1000.0 + LEAP { a.leapt(t, id); return }
+    if a.seen_at > 0.0 && r.at - a.seen_at > since(a.now_ms, a.seen_ms).to_f64() / 1000.0 + CLOCK_LEAP_S { a.leapt(t, id); return }
     a.pos = std.num.max(a.pos, base + r.at)
     if a.pos < t.first() - 0.5 { a.dropped(t); return }
     // The player never reads backwards, so the run is measured from where the viewer is.
@@ -417,8 +408,8 @@ fn App.run(mut a: App, t: Timeline, r: sbe.player.Report, id: u64, base: f64) {
     if r.state is .Ended {
         if known.closed {
             a.pos = known.end
-            a.left_at = .Some(a.pos)
-            a.lag_goal = a.usual_lag()
+            a.last_run_ended_at = .Some(a.pos)
+            a.clock_lag_goal_s = a.usual_lag()
             a.play = .Waiting { id: known.until, show: true }
             a.told_feed = .None
         } else { a.stumble(t) }
@@ -436,22 +427,22 @@ fn App.run(mut a: App, t: Timeline, r: sbe.player.Report, id: u64, base: f64) {
     if pause || r.at != a.seen_at {
         a.seen_at = r.at
         a.seen_ms = a.now_ms
-    } else if a.now_ms >= a.seen_ms + STUCK_MS + (t.longest_near(ix) * 1000.0).to_u64() {
+    } else if a.now_ms >= a.seen_ms + STUCK_MS + (t.longest_standstill_s(ix) * 1000.0).to_u64() {
         a.stumble(t)
     }
 }
 
-fn App.usual_lag(a: App) -> Option<f64> { if a.lag_goal is .Some(_) { a.lag_goal } else { a.lag } }
+fn App.usual_lag(a: App) -> Option<f64> { if a.clock_lag_goal_s is .Some(_) { a.clock_lag_goal_s } else { a.clock_lag_s } }
 
 /// Reopening the player takes about half a second, which would add up over ad breaks and quality
 /// changes. So playback hurries a little until the viewer is as far behind the clock as before.
 fn App.keep_lag(mut a: App, moved: bool, pause: bool) {
-    if pause { a.lag = .None; a.lag_goal = .None } else if moved {
+    if pause { a.clock_lag_s = .None; a.clock_lag_goal_s = .None } else if moved {
         let lag = a.now_ms.to_f64() / 1000.0 - a.pos
-        a.lag = .Some(lag)
-        if a.lag_goal is .Some(goal) && (lag <= goal + LAG_SLACK || lag > goal + LAG_LOST) { a.lag_goal = .None }
+        a.clock_lag_s = .Some(lag)
+        if a.clock_lag_goal_s is .Some(goal) && (lag <= goal + LAG_SLACK_S || lag > goal + LAG_BEYOND_REPAIR_S) { a.clock_lag_goal_s = .None }
     }
-    let hurry = a.lag_goal is .Some(_)
+    let hurry = a.clock_lag_goal_s is .Some(_)
     if hurry != a.told_hurry {
         a.told_hurry = hurry
         a.acts.push(.Hurry { on: hurry })
@@ -464,7 +455,7 @@ fn App.leapt(mut a: App, t: Timeline, id: u64) {
     let ix = t.at(a.pos) ?? 0
     let e = t.entries[ix]
     let next = if a.pos - e.start < e.duration * 0.5 { e.id } else { e.id + 1 }
-    a.lag_goal = a.usual_lag()
+    a.clock_lag_goal_s = a.usual_lag()
     a.play = .Waiting { id: std.num.max(next, id + 1), show: true }
     a.told_feed = .None
     a.acts.push(.Close)
@@ -479,7 +470,7 @@ fn App.stumble(mut a: App, t: Timeline) {
     let last = t.entries.len() - 1
     let goal = a.usual_lag()
     a.jump(t, if a.stumbles > 2 { std.num.min(ix + 1, last) } else { ix }, true)
-    a.lag_goal = goal
+    a.clock_lag_goal_s = goal
 }
 
 /// The segment downloads should be planned around.

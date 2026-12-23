@@ -247,6 +247,15 @@ test "a stuck player is reopened where it was" {
     assert std.f64.abs(r.app.pos - at) < 4.0
 }
 
+test "a streamer who drops out for a while doesn't count as a stuck player" {
+    let r = rig()
+    for e in mut r.line.entries { e.duration = 10.0 }
+    r.live(4)
+    r.paused = true
+    r.step(9000)
+    assert r.opened.len() == 1
+}
+
 test "the end of the stream is reached and can be replayed" {
     let r = rig()
     r.line.ended = true

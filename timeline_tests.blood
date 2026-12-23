@@ -105,7 +105,7 @@ test "another quality can number its segments differently" {
     for first in [5000u64, 90] {
         let t = Timeline {}
         let _ = t.merge(live(100, 6), 10_000)
-        t.switch()
+        t.quality_changed()
         assert t.merge(live(first, 6), 11_900) == 1
         assert t.entries[6].start == 12.0 && t.entries[6].uri == "s${first + 5}" && t.entries[6].cut
         assert t.merge(live(first + 1, 6), 14_000) == 1 && t.end == 16.0
@@ -115,7 +115,7 @@ test "another quality can number its segments differently" {
 test "a change of quality right after a new segment repeats nothing" {
     let t = Timeline {}
     let _ = t.merge(live(100, 6), 10_000)
-    t.switch()
+    t.quality_changed()
     assert t.merge(live(5000, 6), 10_500) == 0
     assert t.merge(live(5001, 6), 12_000) == 1
     assert t.entries[6].cut && t.end == 14.0

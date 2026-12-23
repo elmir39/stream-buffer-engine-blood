@@ -46,12 +46,12 @@ test "a web page is not taken for video" {
 }
 
 test "a stream that never sends video is given up, and one that did isn't" {
-    for served in [0u64, 500] {
+    for came in [false, true] {
         let h = Hub { root: "/x", stage: .Running }
-        h.line.served_ms = served
-        for i in 1..20u64 { h.downloaded(.Some("why"), i * 1000); let _ = h.tidy(i * 1000) }
-        assert h.stage is .Failed { .. } == (served == 0) && h.snag is .Some(_)
+        if came { h.line.last_served_ms = .Some(500) }
+        for i in 1..20u64 { h.downloaded(.Some("why"), i * 1000); h.fail_if_video_never_came(i * 1000) }
+        assert h.stage is .Failed { .. } == !came && h.download_trouble is .Some(_)
         h.downloaded(.None, 30_000)
-        assert h.snag is .None
+        assert h.download_trouble is .None
     }
 }
