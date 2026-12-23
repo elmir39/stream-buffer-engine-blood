@@ -1,0 +1,16 @@
+namespace sbe
+
+test "settings survive a save and load" {
+    provide { std.sys.Host } {
+        let dir = std.testing.TempDir.with_prefix("sbe")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/deep/settings.json"
+        let s = Settings { keep_minutes: 120, max_height: 720, skip_seconds: 15, volume: 35, recent: ["https://a.b/c"] }
+        save_settings(path, s)?
+        assert load_settings(path) == s
+        std.sys.Fs.write(path, std.bytes.of_str("{ broken"))?
+        assert load_settings(path) == Settings {}
+        std.sys.Fs.write(path, std.bytes.of_str(r#"{"volume": 900, "skip_seconds": 0}"#))?
+        assert load_settings(path) == Settings { volume: 100, skip_seconds: 1 }
+    }
+}

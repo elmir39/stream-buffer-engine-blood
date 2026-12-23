@@ -1,0 +1,8 @@
+namespace sbe.view
+
+test "times and sizes read naturally" {
+    assert clock(0.0) == "0:00" && clock(65.9) == "1:05" && clock(3725.0) == "1:02:05" && clock(-3.0) == "0:00"
+    assert size_text(4_200_000) == "4 MB" && size_text(3_640_000_000) == "3.6 GB"
+    assert short_link("https://kick.com/abc", 40) == "kick.com/abc"
+    assert short_link("https://kick.com/abcdefgh", 10) == "kick.com/…"
+}

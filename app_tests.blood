@@ -1,0 +1,227 @@
+namespace sbe
+
+priv struct Rig { app: App, line: Timeline, ms: u64 = 1000, seq: u64 = 0, opened: Vec<u64> = [], playing: sbe.player.Report = sbe.player.Report {}, base: f64 = 0.0, paused: bool = false, feed: Feed = Feed { until: 0, end: 0.0, closed: false } }
+
+/// A pretend stream and a pretend player that behaves like the real one: it plays only what it was
+/// fed, only when it isn't paused.
+priv fn rig() -> Rig {
+    let r = Rig { app: App.new(Settings {}), line: Timeline {} }
+    r.app.handle(r.line, .WatchThis { link: "https://kick.com/someone" })
+    r.app.stage = .Running
+    r.arrive(6)
+    r.step(200)
+    move r
+}
+
+priv fn Rig.arrive(mut r: Rig, count: u64) {
+    let segments: Vec<sbe.hls.Segment> = []
+    for i in 0..count { segments.push(sbe.hls.Segment { seq: r.seq + i, duration: 2.0, uri: "x" }) }
+    r.seq += count
+    let _ = r.line.merge(sbe.hls.Playlist { target: 2.0, segments, ended: false, unsupported: .None })
+    for e in mut r.line.entries { if e.slot is .Wanted { e.slot = .Ready; e.bytes = 1000 } }
+}
+
+priv fn Rig.act(mut r: Rig) {
+    for a in r.app.acts {
+        match a {
+            .Open { id, feed, pause } => {
+                r.opened.push(id)
+                r.playing = sbe.player.Report { state: .Playing }
+                r.base = r.line.entries[r.line.find(id) ?? 0].start
+                r.feed = feed
+                r.paused = pause
+            }
+            .Feed { feed } => r.feed = feed
+            .Pause { on } => r.paused = on
+            .Close => r.playing = sbe.player.Report {}
+            _ => ()
+        }
+    }
+    r.app.acts = []
+}
+
+/// Runs for `ms` milliseconds, with the player keeping up.
+priv fn Rig.step(mut r: Rig, ms: u64) {
+    for _ in 0..ms / 50 {
+        r.ms += 50
+        if r.playing.state is .Playing && !r.paused {
+            if r.base + r.playing.at + 0.05 <= r.feed.end { r.playing.at += 0.05; r.playing.frames += 3 } else if r.feed.closed { r.playing.state = .Ended }
+        }
+        r.app.tick(r.line, r.playing, r.ms)
+        r.act()
+    }
+}
+
+/// Runs live: a new two-second segment every two seconds.
+priv fn Rig.live(mut r: Rig, seconds: u64) {
+    for _ in 0..seconds / 2 { r.arrive(1); r.step(2000); let _ = r.line.evict(r.app.settings.keep_seconds(), r.app.focus(r.line)) }
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.3 }
+
+test "pausing for ten seconds and pressing play goes on from the same moment" {
+    let r = rig()
+    r.live(10)
+    let before = r.app.pos
+    let opens = r.opened.len()
+    r.app.handle(r.line, .Toggle)
+    r.live(10)
+    assert near(r.app.pos, before)
+    r.app.handle(r.line, .Toggle)
+    r.live(4)
+    assert near(r.app.pos, before + 4.0)
+    assert r.opened.len() == opens
+    assert !r.app.range.at_live
+}
+
+test "it starts a few segments behind the newest and counts as live" {
+    let r = rig()
+    assert r.opened == [4u64]
+    r.live(6)
+    assert r.app.range.at_live
+}
+
+test "running out of video waits, then goes on without skipping" {
+    let r = rig()
+    r.step(12_000)
+    assert r.app.holding && r.paused
+    let at = r.app.pos
+    assert at < 12.0 && at > 10.5
+    r.step(20_000)
+    assert near(r.app.pos, at)
+    r.arrive(2)
+    r.step(1000)
+    assert !r.app.holding && near(r.app.pos, at + 1.0)
+    assert r.opened.len() == 1
+}
+
+test "go live returns to the newest video" {
+    let r = rig()
+    r.app.handle(r.line, .Toggle)
+    r.live(30)
+    r.app.handle(r.line, .GoLive)
+    r.step(200)
+    assert !r.app.paused && r.app.range.at_live
+}
+
+test "skipping back and forward moves by the chosen step" {
+    let r = rig()
+    r.live(40)
+    let at = r.app.pos
+    r.app.handle(r.line, .Skip { forward: false })
+    assert at - r.app.pos >= 9.0 && at - r.app.pos <= 12.0
+    let back = r.app.pos
+    r.app.handle(r.line, .Skip { forward: false })
+    assert r.app.pos < back
+    r.app.handle(r.line, .Skip { forward: true })
+    assert r.app.pos >= back
+}
+
+test "seeking while paused shows the new place and stays paused" {
+    let r = rig()
+    r.live(20)
+    r.app.handle(r.line, .Toggle)
+    r.step(100)
+    r.app.handle(r.line, .Scrub { at: 0.0, done: true })
+    r.step(1000)
+    assert r.app.pos == 0.0 && r.app.paused && r.paused
+    assert r.opened[r.opened.len() - 1] == 1
+}
+
+test "a pause longer than the limit keeps the oldest video left and says so once" {
+    let r = rig()
+    r.app.settings.keep_minutes = 1
+    r.live(20)
+    r.app.handle(r.line, .Toggle)
+    let opens = r.opened.len()
+    r.live(120)
+    assert r.app.notice is .Some(_)
+    assert r.opened.len() == opens
+    r.app.handle(r.line, .Dismiss)
+    r.live(10)
+    assert r.app.notice is .None
+    r.app.handle(r.line, .Toggle)
+    r.live(60)
+    assert r.opened.len() == opens + 1
+    assert r.app.pos > r.line.first()
+}
+
+test "a stream restart is stepped over" {
+    let r = rig()
+    r.line.cut_next = true
+    r.live(20)
+    assert r.opened.len() == 2
+    assert near(r.app.pos, 26.0)
+}
+
+test "a lost segment is stepped over" {
+    let r = rig()
+    r.live(2)
+    r.arrive(1)
+    r.line.entries[r.line.entries.len() - 1].slot = .Lost
+    let lost = r.line.entries[r.line.entries.len() - 1].id
+    r.arrive(3)
+    r.step(12_000)
+    assert r.opened[r.opened.len() - 1] == lost + 1
+}
+
+test "a stuck player is reopened where it was" {
+    let r = rig()
+    r.live(10)
+    let at = r.app.pos
+    r.paused = true
+    r.step(6000)
+    assert r.opened.len() == 2
+    assert std.f64.abs(r.app.pos - at) < 4.0
+}
+
+test "the end of the stream is reached and can be replayed" {
+    let r = rig()
+    r.line.ended = true
+    r.step(10_000)
+    assert r.app.play is .Finished && r.app.pos == 12.0
+    r.app.handle(r.line, .Toggle)
+    r.step(500)
+    assert r.app.play is .Running { .. } && r.app.pos < 1.0
+}
+
+test "a second link replaces the first" {
+    let r = rig()
+    r.app.handle(r.line, .WatchThis { link: "kick.com/other" })
+    assert r.app.acts == [Act.Close, Act.Load { link: "https://kick.com/other" }, Act.Save]
+    assert r.app.pos == 0.0 && r.app.stage is .Finding
+    assert r.app.settings.recent == ["https://kick.com/other", "https://kick.com/someone"]
+}
+
+test "text that isn't a link is refused with a message" {
+    for text in ["", "hello", "two words.com", "file:///etc/passwd", "--exec=x.y"] {
+        assert clean_link(text) is .None
+        let a = App.new(Settings {})
+        a.handle(Timeline {}, .WatchThis { link: text.clone() })
+        assert a.home && a.acts.is_empty() && a.notice is .Some(_)
+    }
+    assert clean_link(" kick.com/x ") == .Some("https://kick.com/x")
+}
+
+test "controls hide while playing and return on any use" {
+    let r = rig()
+    r.live(4)
+    assert !r.app.controls_visible()
+    r.app.handle(r.line, .Moved)
+    assert r.app.controls_visible()
+    r.live(4)
+    r.app.handle(r.line, .Toggle)
+    r.live(10)
+    assert r.app.controls_visible()
+}
+
+test "mute remembers the volume" {
+    let a = App.new(Settings { volume: 40 })
+    a.handle(Timeline {}, .Mute)
+    assert a.volume() == 0
+    a.handle(Timeline {}, .Mute)
+    assert a.volume() == 40
+    a.handle(Timeline {}, .Mute)
+    a.handle(Timeline {}, .Louder { up: true })
+    assert a.volume() == 5
+}

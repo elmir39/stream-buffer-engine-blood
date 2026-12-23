@@ -1,0 +1,72 @@
+/// What the user can change, and where it is kept.
+namespace sbe
+
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    /// How much video to keep, in minutes. 0 keeps everything.
+    keep_minutes: u64 = 60
+    /// The tallest video to pick. 0 picks the best there is.
+    max_height: u64 = 0
+    /// Seconds the arrow keys and skip buttons jump.
+    skip_seconds: u64 = 10
+    volume: u64 = 80
+    /// Links watched before, newest first.
+    recent: Vec<str> = []
+}
+
+pub const KEEP_CHOICES: [u64; 6] = [10, 30, 60, 120, 240, 0]
+pub const KEEP_LABELS: [str; 6] = ["10 min", "30 min", "1 hour", "2 hours", "4 hours", "No limit"]
+pub const HEIGHT_CHOICES: [u64; 5] = [0, 1080, 720, 480, 360]
+pub const HEIGHT_LABELS: [str; 5] = ["Best", "1080p", "720p", "480p", "360p"]
+pub const SKIP_CHOICES: [u64; 4] = [5, 10, 15, 30]
+pub const SKIP_LABELS: [str; 4] = ["5 s", "10 s", "15 s", "30 s"]
+const MAX_RECENT: u64 = 5
+
+/// Brings hand-edited values back into range.
+fn Settings.checked(move s: Settings) -> Settings {
+    s.volume = std.num.min(s.volume, 100)
+    s.skip_seconds = std.num.min(std.num.max(s.skip_seconds, 1), 600)
+    s.recent.truncate(MAX_RECENT)
+    move s
+}
+
+pub fn Settings.keep_seconds(s: Settings) -> f64 {
+    if s.keep_minutes == 0 { 1.0e12 } else { s.keep_minutes.to_f64() * 60.0 }
+}
+
+pub fn Settings.remember(mut s: Settings, link: str) {
+    s.recent.retain({ l => l != link })
+    let all: Vec<str> = [link.clone()]
+    for l in s.recent { all.push(l.clone()) }
+    all.truncate(MAX_RECENT)
+    s.recent = all
+}
+
+/// Where the app keeps its files. `STREAM_BUFFER_HOME` puts everything in one folder of your choice.
+pub struct Places { settings: str, videos: str }
+
+pub fn places() -> Places needs { std.sys.Env } {
+    if std.sys.Env.var("STREAM_BUFFER_HOME") is .Some(dir) {
+        return Places { settings: "$dir/settings.json", videos: "$dir/videos" }
+    }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    if std.os.target_os() == 1 {
+        return Places { settings: "$home/Library/Application Support/stream-buffer/settings.json", videos: "$home/Library/Caches/stream-buffer" }
+    }
+    Places { settings: "$home/.config/stream-buffer/settings.json", videos: "$home/.cache/stream-buffer" }
+}
+
+/// Unreadable or damaged settings fall back to the defaults instead of stopping the app.
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return Settings {} }
+    let s = std.json.decode<Settings>(text) catch { _ => return Settings {} }
+    Settings.checked(move s)
+}
+
+pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) catch { std.NotFound { .. } => "." }
+    std.sys.Fs.make_dir_all(dir)?
+    let part = "$path.part"
+    std.sys.Fs.write(part, std.bytes.of_str(std.json.encode(s)))?
+    std.sys.Fs.rename(part, path)?
+}

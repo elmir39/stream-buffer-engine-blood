@@ -1,2 +1,150 @@
+/// The window and the loop that ties the screen, the player and the downloader together.
 namespace sbe
-pub fn main() {}
+
+/// The one external texture, which shows the newest video frame.
+const VIDEO: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+const WIDTH: f32 = 1100.0
+const HEIGHT: f32 = 680.0
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, sbe.player.Vlc, std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--script" {
+            let text = std.sys.Fs.read_text(args[1]) catch { _ => { std.sys.Stdio.eprintln("The script couldn't be read."); return 2 } }
+            return run(ui.SurfaceMode.Headless {}, sbe.drive.Script { steps: sbe.drive.parse(text) })
+        }
+        run(ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 460.0 }, sbe.drive.Script {})
+    }
+}
+
+/// Runs the app until its window closes or `script` ends it. A normal run has an empty script.
+pub fn run(mode: ui.SurfaceMode, move script: sbe.drive.Script) -> u8 needs { ui.WindowHost, sbe.player.Vlc, std.sys.Host, std.tasks.Tasks } {
+    let places = places()
+    sbe.engine.sweep(places.videos)
+    let root = "${places.videos}/${std.sys.Process.pid()}"
+    let settings = load_settings(places.settings)
+    let hub = std.sync.Shared.new_mutex<sbe.engine.Hub>(sbe.engine.Hub { root: root.clone(), yt_dlp: sbe.engine.find_yt_dlp(), keep: settings.keep_seconds(), max_height: settings.max_height })
+    let code: u8 = 0
+    scope {
+        // Two followers, so a new link doesn't wait for the last one's lookup to finish.
+        let f1 = fork { follower(hub.share()) }
+        let f2 = fork { follower(hub.share()) }
+        let d1 = fork { downloader(hub.share()) }
+        let d2 = fork { downloader(hub.share()) }
+        let d3 = fork { downloader(hub.share()) }
+        code = show(mode, places.settings, move settings, hub, move script)
+        sbe.player.Vlc.close()
+        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => () }
+        // Downloads can take seconds to notice a cancel, and nothing is left to save.
+        std.sys.Process.exit(code)
+        f1.cancel(); f2.cancel(); d1.cancel(); d2.cancel(); d3.cancel()
+    }
+    std.sync.Shared.release_mutex(move hub)
+    code
+}
+
+priv fn follower(move hub: std.sync.Shared<std.sync.Mutex<sbe.engine.Hub>>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    sbe.engine.follow_links(hub)
+    std.sync.Shared.release_mutex(move hub)
+}
+
+priv fn downloader(move hub: std.sync.Shared<std.sync.Mutex<sbe.engine.Hub>>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    sbe.engine.download_links(hub)
+    std.sync.Shared.release_mutex(move hub)
+}
+
+priv fn show(
+    mode: ui.SurfaceMode,
+    settings_path: str,
+    move settings: Settings,
+    hub: view std.sync.Shared<std.sync.Mutex<sbe.engine.Hub>>,
+    move script: sbe.drive.Script,
+) -> u8 needs { ui.WindowHost, sbe.player.Vlc, std.sys.Host } {
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Stream Buffer", ui.tokens.Theme.Dark, mode)
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let app = App.new(move settings)
+    app.no_player = sbe.player.Vlc.load() == 0
+    let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
+    let text = ui.OutlineText {}
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let pixels: buf<u8> = std.buf.filled<u8>(sbe.player.MAX_W * sbe.player.MAX_H * 4, 0)
+    let _ = scene.step_host_with(app, mut sh, sbe.view.draw)
+    scene.input_with(mut app, .Focus { id: ui.key("root").child("home").child("card").child("entry").child("link") }, sbe.view.draw, { mut _a, move _m, move c => move c })
+    let painted_ms: u64 = 0
+    let saved = true
+    let save_at: u64 = 0
+    loop {
+        let now_ms = std.sys.Clock.now() / 1_000_000
+        let size = { let out: [u8] = std.buf.slice_mut<u8>(mut pixels, 0, pixels.len()); sbe.player.Vlc.take(mut out) }
+        if size != 0 {
+            let w = size >> 32
+            let h = size & 0xffff_ffff
+            if sh.upload_external(VIDEO, std.buf.slice<u8>(pixels, 0, w * h * 4), w, h, ui.PixelOrder.Bgra8) {
+                app.image = ui.ImageId.external(VIDEO)
+                app.frame_w = w.to_f32()
+                app.frame_h = h.to_f32()
+                scene.invalidate()
+            }
+        }
+        let report = sbe.player.report()
+        let go_on = std.sync.Shared.with_mutex(hub, |mut h| {
+            let on = script.play(mut app, mut scene, mut sh, h.line, now_ms)
+            // A new link has to replace the timeline before anything reads it.
+            for act in app.acts { if act is .Load { link } { h.load(link) } }
+            read_hub(mut app, h)
+            app.tick(h.line, report, now_ms)
+            h.focus = app.focus(h.line)
+            h.keep = app.settings.keep_seconds()
+            h.max_height = app.settings.max_height
+            on
+        })
+        for act in app.acts {
+            match act {
+                .Open { id, feed, pause } => {
+                    let dir = std.sync.Shared.with_mutex(hub, |mut h| h.folder())
+                    if !sbe.player.open(dir, id, feed, pause, app.volume()) { app.no_player = true }
+                }
+                .Feed { feed } => sbe.player.Vlc.feed(feed.until, if feed.closed { 1 } else { 0 })
+                .Pause { on } => sbe.player.Vlc.pause(if on { 1 } else { 0 })
+                .Volume => sbe.player.Vlc.volume(app.volume().to_i32())
+                .Close => sbe.player.Vlc.close()
+                .Save => { saved = false; save_at = now_ms + 400 }
+                .Load { .. } => ()
+            }
+        }
+        app.acts = []
+        // Dragging the volume asks for many saves, so they are gathered into one.
+        if !saved && now_ms >= save_at {
+            saved = true
+            save_settings(settings_path, app.settings) catch { std.sys.IoError { .. } => app.say("Your settings couldn't be saved.") }
+        }
+        if now_ms >= painted_ms + 200 {
+            painted_ms = now_ms
+            scene.invalidate()
+        }
+        let kind = scene.step_host_with(app, mut sh, sbe.view.draw)
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        let open = sh.poll_inputs_with(if report.state is .Playing { 4 } else { 16 }, mut into, mut scene, mut app, text, sbe.view.draw) { mut a, move msg, move cmds =>
+            let full = msg is .Fullscreen
+            std.sync.Shared.with_mutex(hub, |mut h| a.handle(h.line, move msg))
+            if full { cmds.fullscreen() }
+            move cmds
+        }
+        if !open || !go_on { break }
+    }
+    if script.failed { return 1 }
+    if !saved { save_settings(settings_path, app.settings) catch { std.sys.IoError { .. } => () } }
+    0
+}
+
+/// Copies what the screen shows about the download into the app.
+fn read_hub(mut app: App, h: sbe.engine.Hub) {
+    if h.gen == 0 { return }
+    app.stage = if app.no_player { .Failed { why: "VLC wasn't found. Install it in your Applications folder, then open this app again." } } else { h.stage.clone() }
+    app.title = h.title.clone()
+    app.trouble = h.trouble.clone()
+    if app.qualities.len() != h.qualities.len() { app.qualities = h.qualities.clone() }
+    app.quality = if h.chosen is .Some(ix) && ix < h.qualities.len() { h.qualities[ix].label() } else { "" }
+}

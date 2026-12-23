@@ -1,0 +1,418 @@
+/// Everything on the screen, drawn from `App` alone.
+namespace sbe.view
+
+const BG: u32 = 0x111214
+const PANEL: u32 = 0x1c1e21
+const LINE: u32 = 0x34373b
+const TEXT: u32 = 0xf0efec
+const QUIET: u32 = 0xa3a6aa
+const ACCENT: u32 = 0xf2b84b
+const ON_ACCENT: u32 = 0x1d1503
+const LIVE: u32 = 0xff5a4f
+const BAR_PAD: f32 = 20.0
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn white(alpha: f32) -> ui.Color { ui.Color.srgb(255, 255, 255, alpha) }
+fn black(alpha: f32) -> ui.Color { ui.Color.srgb(0, 0, 0, alpha) }
+
+fn type_style(size: f32, face: u8, color: u32) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(ink(color)) }
+}
+
+/// Seconds as 2:05 or 1:02:05.
+pub fn clock(seconds: f64) -> str {
+    let s = std.num.max(seconds, 0.0).to_u64()
+    let out = ""
+    if s >= 3600 {
+        out = "${s / 3600}:"
+        std.text.push_u64_pad_start(mut out, s / 60 % 60, 2, std.text.Char('0'))
+    } else {
+        out = "${s / 60}"
+    }
+    out.push(":")
+    std.text.push_u64_pad_start(mut out, s % 60, 2, std.text.Char('0'))
+    out
+}
+
+pub fn size_text(bytes: u64) -> str {
+    let mb = bytes.to_f64() / 1_000_000.0
+    if mb < 1000.0 { "${std.text.fmt_f64_fixed(mb, 0)} MB" } else { "${std.text.fmt_f64_fixed(mb / 1000.0, 1)} GB" }
+}
+
+pub fn draw(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(if a.home { BG } else { 0x000000 })), pad: ui.Insets.zero() }) }) { mut v =>
+        if a.home { home(a, mut v) } else { player(a, mut v) }
+        notice(a, mut v)
+    }
+    if a.menu is .Settings { settings(a, mut v) }
+}
+
+/// A button in the app's own colours.
+fn button(mut v: ui.View<sbe.Msg>, key: str, label: str, primary: bool, move msg: sbe.Msg) {
+    let bg = if primary { ink(ACCENT) } else { white(0.10) }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 0.0), radius: 8.0, bg: .Some(bg)
+        hover_bg: .Some(if primary { ink(0xffcb66) } else { white(0.17) })
+        pressed_bg: .Some(if primary { ink(0xd9a03a) } else { white(0.23) })
+        color: .Some(ink(if primary { ON_ACCENT } else { TEXT })), font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 38.0 }, st, move msg)
+}
+
+/// A round icon button that sits on the video.
+fn icon(mut v: ui.View<sbe.Msg>, key: str, label: str, symbol: str, size: f32, move msg: sbe.Msg) {
+    let st = v.style(ui.Style { radius: 19.0, hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), pad: ui.Insets.zero() })
+    v.col(key, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.system_symbol("icon", symbol, size + 6.0, size, 2, .Color { color: ink(TEXT) })
+    }
+    v.on_click(move msg)
+    v.describe(0, label)
+}
+
+fn home(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    v.col("home", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.col("card", ui.Box { w: .Fill, max_w: 560.0, gap: 0.0 }) { mut v =>
+            if !(a.stage is .Idle) { keep_watching(a, mut v) }
+            v.text("title", "Watch a stream", v.style(type_style(28.0, ui.FACE_SEMIBOLD, TEXT)))
+            v.spacer("s1", .Fill, .Fixed { pt: 8.0 })
+            v.text("about", "Pause for as long as you like. You'll continue from the same moment.", v.style(type_style(15.0, ui.FACE_REGULAR, QUIET)))
+            v.spacer("s2", .Fill, .Fixed { pt: 24.0 })
+            v.row("entry", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style {
+                    bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), hover_border: .Some(ink(0x55595e)), radius: 8.0
+                    pad: ui.Insets.xy(12.0, 10.0), color: .Some(ink(TEXT)), caret_ink: .Some(ink(ACCENT))
+                })
+                v.field("link", "Stream link", a.field, ui.FieldSpec { h: .Fixed { pt: 38.0 }, font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: st }) { move text => sbe.Msg.Link { text } }
+                v.on_key(.Enter, ui.Mods {}, .Watch)
+                button(mut v, "watch", "Watch", true, .Watch)
+            }
+            v.spacer("s3", .Fill, .Fixed { pt: 10.0 })
+            v.text("hint", "Works with Kick, Twitch and most other sites, and with direct .m3u8 links.", v.style(type_style(13.0, ui.FACE_REGULAR, QUIET)))
+            if !a.settings.recent.is_empty() {
+                v.spacer("s4", .Fill, .Fixed { pt: 32.0 })
+                v.text("recent_title", "Recent", v.style(type_style(13.0, ui.FACE_SEMIBOLD, QUIET)))
+                v.spacer("s5", .Fill, .Fixed { pt: 6.0 })
+                v.col("recent", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    for i in 0..a.settings.recent.len() {
+                        let link = a.settings.recent[i]
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: 8.0, hover_bg: .Some(white(0.07)), pressed_bg: .Some(white(0.12)) }) }) { mut v =>
+                            v.system_symbol("icon", "clock.arrow.circlepath", 18.0, 13.0, 1, .Color { color: ink(QUIET) })
+                            v.text("link", short_link(link, 64), v.style(type_style(14.0, ui.FACE_REGULAR, TEXT)))
+                        }
+                        v.on_click(.WatchThis { link: link.clone() })
+                    }
+                }
+            }
+        }
+    }
+    v.row("corner", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(14.0) }) { mut v =>
+        icon(mut v, "settings", "Settings", "gearshape.fill", 16.0, .Open { menu: .Settings })
+    }
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open { menu: .Settings })
+}
+
+fn keep_watching(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    v.row("current", ui.Box { w: .Fill, gap: 14.0, align: .Center, style: v.style(ui.Style { bg: .Some(ink(PANEL)), radius: 10.0, pad: ui.Insets.all(14.0) }) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text("name", short_link(if a.title.is_empty() { a.link } else { a.title }, 44), v.style(type_style(14.0, ui.FACE_SEMIBOLD, TEXT)))
+            v.text("state", if a.stage is .Failed { .. } { "This stream stopped working." } else { "Paused, and still being saved." }, v.style(type_style(13.0, ui.FACE_REGULAR, QUIET)))
+        }
+        button(mut v, "return", "Keep watching", false, .Return)
+    }
+    v.spacer("s0", .Fill, .Fixed { pt: 36.0 })
+}
+
+/// `text` cut to `max` characters, without its https:// part.
+pub fn short_link(text: str, max: u64) -> str {
+    let t = text.strip_prefix("https://") ?? text.clone()
+    let n: u64 = 0
+    let out = ""
+    for c in t.chars() {
+        if n + 1 >= max { out.push("…"); return out }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+fn player(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let vp = v.vp()
+    let scale = std.num.min(v.width() / a.frame_w, v.height() / a.frame_h)
+    v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if !a.image.is_none() { v.image("frame", ui.Size { w: a.frame_w * scale, h: a.frame_h * scale }, a.image) }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks } => if clicks == 2 { ui.Reply.Send(sbe.Msg.Fullscreen) } else { ui.Reply.Send(sbe.Msg.Toggle) }
+        .Move => ui.Reply.Send(sbe.Msg.Moved)
+        _ => ui.Reply.Pass
+    } }
+    match a.stage {
+        .Failed { why } => failed(a, why, mut v)
+        _ => if a.play is .Finished { finished(mut v) } else if a.play is .Nothing || a.holding || a.play is .Waiting { show: true, .. } { busy(a, mut v) } else if a.paused { paused_mark(mut v) }
+    }
+    if a.controls_visible() || a.stage is .Failed { .. } {
+        top_bar(a, mut v)
+        if !(a.stage is .Failed { .. }) && !(a.play is .Nothing) { bottom_bar(a, vp.w, mut v) }
+    }
+    if a.menu is .None {
+        v.key(.Space, ui.Mods {}, .Toggle)
+        v.key(.Char { ch: 'k' }, ui.Mods {}, .Toggle)
+        v.key(.Left, ui.Mods {}, .Skip { forward: false })
+        v.key(.Right, ui.Mods {}, .Skip { forward: true })
+        v.key(.Up, ui.Mods {}, .Louder { up: true })
+        v.key(.Down, ui.Mods {}, .Louder { up: false })
+        v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
+        v.key(.Char { ch: 'l' }, ui.Mods {}, .GoLive)
+        v.key(.Char { ch: 'f' }, ui.Mods {}, .Fullscreen)
+        if a.fullscreen { v.key(.Escape, ui.Mods {}, .Fullscreen) }
+    } else if a.menu is .Quality {
+        v.key(.Escape, ui.Mods {}, .Open { menu: .None })
+    }
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open { menu: .Settings })
+}
+
+/// Centres something over the video without catching clicks meant for it.
+fn centred(mut v: ui.View<sbe.Msg>) -> ui.Box {
+    ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0, style: v.style(ui.Style { overlay: true, blocks_input: false }) }
+}
+
+fn busy(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let words = match a.stage {
+        .Finding => "Finding the stream…"
+        _ => if a.play is .Nothing { "Starting…" } else if a.trouble is .Some(_) { "Waiting for the connection…" } else { "Waiting for more video…" }
+    }
+    v.col("busy", centred(mut v)) { mut v =>
+        v.col("pill", ui.Box { w: .Hug, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(black(0.55)), radius: 12.0, pad: ui.Insets.xy(22.0, 18.0) }) }) { mut v =>
+            ui.kit.spinner(mut v, "spin", 26.0, ink(TEXT))
+            v.text("words", words, v.style(type_style(14.0, ui.FACE_MEDIUM, TEXT)))
+        }
+    }
+}
+
+fn paused_mark(mut v: ui.View<sbe.Msg>) {
+    v.col("mark", centred(mut v)) { mut v =>
+        v.col("disc", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(black(0.55)), radius: 36.0, pad: ui.Insets.zero() }) }) { mut v =>
+            v.system_symbol("icon", "play.fill", 36.0, 28.0, 2, .Color { color: ink(TEXT) })
+        }
+        v.on_click(.Toggle)
+        v.describe(0, "Play")
+    }
+}
+
+fn finished(mut v: ui.View<sbe.Msg>) {
+    v.col("finished", centred(mut v)) { mut v =>
+        v.text("title", "The stream has ended", v.style(type_style(20.0, ui.FACE_SEMIBOLD, TEXT)))
+        button(mut v, "replay", "Watch from the start", true, .Toggle)
+    }
+}
+
+fn failed(a: sbe.App, why: str, mut v: ui.View<sbe.Msg>) {
+    v.col("failed", centred(mut v)) { mut v =>
+        v.text("title", "Can't play this stream", v.style(type_style(20.0, ui.FACE_SEMIBOLD, TEXT)))
+        v.text("why", why, v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), color: .Some(ink(QUIET)) }))
+        v.row("actions", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+            button(mut v, "again", "Try again", true, .WatchThis { link: a.link.clone() })
+            button(mut v, "other", "Use another link", false, .Home)
+        }
+    }
+}
+
+fn top_bar(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let fade = ui.Gradient { from: black(0.72), to: black(0.0), vertical: true }
+    v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, gap: 8.0, align: .Start, style: v.style(ui.Style { overlay: true, gradient: .Some(fade), pad: ui.Insets { left: 12.0, top: 12.0, right: 14.0, bottom: 0.0 } }) }) { mut v =>
+        icon(mut v, "back", "Back", "chevron.left", 16.0, .Home)
+        v.col("titles", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, justify: .Center }) { mut v =>
+            v.text("name", short_link(if a.title.is_empty() { a.link } else { a.title }, 90), v.style(type_style(14.0, ui.FACE_SEMIBOLD, TEXT)))
+        }
+        if a.trouble is .Some(t) {
+            v.col("trouble", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 }, justify: .Center }) { mut v => v.text("text", t, v.style(type_style(13.0, ui.FACE_MEDIUM, ACCENT))) }
+        }
+        icon(mut v, "settings", "Settings", "gearshape.fill", 16.0, .Open { menu: .Settings })
+    }
+    v.on_input { move e => if e.kind is .Move { ui.Reply.Send(sbe.Msg.Moved) } else { ui.Reply.Pass } }
+}
+
+fn bottom_bar(a: sbe.App, width: f32, mut v: ui.View<sbe.Msg>) {
+    let fade = ui.Gradient { from: black(0.0), to: black(0.82), vertical: true }
+    v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        if a.menu is .Quality { quality_menu(a, mut v) }
+        v.col("bar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: v.style(ui.Style { gradient: .Some(fade), pad: ui.Insets { left: BAR_PAD, top: 34.0, right: BAR_PAD, bottom: 12.0 } }) }) { mut v =>
+            seek_bar(a, width - BAR_PAD * 2.0, mut v)
+            buttons(a, mut v)
+        }
+        v.on_input { move e => match e.kind {
+            .Move => ui.Reply.Send(sbe.Msg.Moved)
+            .Down { .. } => ui.Reply.Take
+            _ => ui.Reply.Pass
+        } }
+    }
+}
+
+fn seek_bar(a: sbe.App, width: f32, mut v: ui.View<sbe.Msg>) {
+    let span = std.num.max(a.range.end - a.range.first, 0.001)
+    let at = a.scrub ?? a.pos
+    let share = ui.clamp01(((at - a.range.first) / span).to_f32())
+    let filled = width * share
+    let hint = if a.scrub is .Some(_) { a.scrub } else { a.hover }
+    v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }) { mut v =>
+        if hint is .Some(h) {
+            let x = width * ui.clamp01(((h - a.range.first) / span).to_f32())
+            v.spacer("lead", .Fixed { pt: std.num.min(std.num.max(x - 30.0, 0.0), width - 60.0) }, .Fill)
+            let words = if a.range.live && !a.range.ended { "-${clock(a.range.end - h)}" } else { clock(h) }
+            v.text("time", words, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), color: .Some(ink(TEXT)), bg: .Some(black(0.7)), radius: 5.0, pad: ui.Insets.xy(8.0, 3.0) }))
+        }
+    }
+    v.stack("seek", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.col("track_box", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.rect("track", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(white(0.28)), radius: 2.5 }) })
+        }
+        v.col("fill_box", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fixed { pt: filled }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(ink(ACCENT)), radius: 2.5 }) })
+        }
+        v.row("knob_box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed { pt: std.num.min(std.num.max(filled - 7.0, 0.0), width - 14.0) }, .Fill)
+            v.rect("knob", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(ink(TEXT)), radius: 7.0 }) })
+        }
+    }
+    v.on_drag { e => match e.kind {
+        .Start | .Move => .Some(sbe.Msg.Scrub { at: e.ratio_x().to_f64(), done: false })
+        .End => .Some(sbe.Msg.Scrub { at: e.ratio_x().to_f64(), done: true })
+        .Cancel => .Some(sbe.Msg.ScrubCancel)
+    } }
+    v.on_input { move e => match e.kind {
+        .Move => ui.Reply.Send(sbe.Msg.Hover { at: .Some(ui.clamp01(e.x / e.rect.w).to_f64()) })
+        .Leave => ui.Reply.Send(sbe.Msg.Hover { at: .None })
+        _ => ui.Reply.Pass
+    } }
+}
+
+fn buttons(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let step = a.settings.skip_seconds
+    v.row("buttons", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 4.0, align: .Center }) { mut v =>
+        icon(mut v, "play", if a.paused { "Play" } else { "Pause" }, if a.paused || a.play is .Finished { "play.fill" } else { "pause.fill" }, 20.0, .Toggle)
+        icon(mut v, "back", "Back $step seconds", skip_symbol(false, step), 17.0, .Skip { forward: false })
+        icon(mut v, "forward", "Forward $step seconds", skip_symbol(true, step), 17.0, .Skip { forward: true })
+        icon(mut v, "mute", if a.volume() == 0 { "Unmute" } else { "Mute" }, if a.volume() == 0 { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, 16.0, .Mute)
+        ui.kit.slider(mut v, "volume", "Volume", a.volume().to_f32(), ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: 90.0 }, .Dark) { p => sbe.Msg.Volume { percent: p.to_u64() } }
+        v.spacer("gap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+        v.text("time", time_text(a), v.style(type_style(13.0, ui.FACE_MEDIUM, TEXT)))
+        v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+        if v.vp().w > 760.0 { v.text("saved", saved_text(a), v.style(type_style(13.0, ui.FACE_REGULAR, QUIET))) }
+        if a.range.live && !a.range.ended { live_button(a, mut v) }
+        if a.qualities.len() > 1 {
+            v.button_box("quality", a.quality, .Hug, .Fixed { pt: 30.0 }, v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: 7.0, hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), color: .Some(ink(TEXT)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center) }), .Open { menu: .Quality })
+        }
+        icon(mut v, "full", "Full screen", if a.fullscreen { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, 15.0, .Fullscreen)
+    }
+}
+
+fn skip_symbol(forward: bool, step: u64) -> str {
+    let way = if forward { "goforward" } else { "gobackward" }
+    if step == 5 || step == 10 || step == 15 || step == 30 { "$way.$step" } else { way }
+}
+
+pub fn time_text(a: sbe.App) -> str {
+    if !a.range.live || a.range.ended { return "${clock(a.pos - a.range.first)} / ${clock(a.range.end - a.range.first)}" }
+    if a.range.at_live { "" } else { "${clock(a.range.edge - a.pos)} behind live" }
+}
+
+pub fn saved_text(a: sbe.App) -> str {
+    if a.range.live { "${clock(a.range.end - a.range.first)} saved, ${size_text(a.range.bytes)}  " } else { "" }
+}
+
+fn live_button(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let on = a.range.at_live && !a.paused
+    let st = v.style(ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(if on { ui.Color.clear() } else { white(0.14) }), hover_bg: .Some(white(0.2)), pressed_bg: .Some(white(0.28)) })
+    v.row("live", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center, style: st }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(if on { ink(LIVE) } else { ink(QUIET) }) }) })
+        v.text("word", if on { "Live" } else { "Go live" }, v.style(type_style(13.0, ui.FACE_SEMIBOLD, TEXT)))
+    }
+    v.on_click(.GoLive)
+}
+
+fn quality_menu(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    v.row("quality_row", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 62.0, bottom: 0.0 } }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed { pt: 176.0 }, h: .Hug, gap: 2.0, style: v.style(ui.Style { bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), radius: 10.0, pad: ui.Insets.all(6.0) }) }) { mut v =>
+            choice_row(mut v, "best", "Best", a.settings.max_height == 0, 0)
+            let last: u64 = 0
+            for q in a.qualities {
+                if q.height == last { continue }
+                last = q.height
+                choice_row(mut v, "q${q.height}", q.label(), a.settings.max_height == q.height, q.height)
+            }
+        }
+    }
+}
+
+fn choice_row(mut v: ui.View<sbe.Msg>, key: str, label: str, on: bool, height: u64) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, style: v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.15)) }) }) { mut v =>
+        v.text("label", label, v.style(type_style(14.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT)))
+        v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+        if on { v.system_symbol("tick", "checkmark", 16.0, 12.0, 2, .Color { color: ink(ACCENT) }) }
+    }
+    v.on_click(.Height { height })
+}
+
+fn settings(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let s = a.settings
+    v.stack("settings", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(black(0.6)), pad: ui.Insets.zero() }) }) { mut v =>
+        v.rect("away", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Open { menu: .None })
+        v.decorative()
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 22.0, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), radius: 14.0, pad: ui.Insets.all(24.0) }) }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .Open { menu: .None })
+                v.text("title", "Settings", v.style(type_style(20.0, ui.FACE_SEMIBOLD, TEXT)))
+                setting(mut v, "keep", "Longest video to save", "Older video is deleted once there's more than this. An hour of 1080p takes about 4 GB.") { mut v =>
+                    options(mut v, sbe.KEEP_LABELS, sbe.KEEP_CHOICES, s.keep_minutes) { n => sbe.Msg.Keep { minutes: n } }
+                }
+                setting(mut v, "quality", "Highest quality", "A change applies to newly saved video, a few seconds later.") { mut v =>
+                    options(mut v, sbe.HEIGHT_LABELS, sbe.HEIGHT_CHOICES, s.max_height) { n => sbe.Msg.Height { height: n } }
+                }
+                setting(mut v, "skip", "Skip step", "How far the arrow keys and skip buttons jump.") { mut v =>
+                    options(mut v, sbe.SKIP_LABELS, sbe.SKIP_CHOICES, s.skip_seconds) { n => sbe.Msg.SkipStep { seconds: n } }
+                }
+                v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text("note", "Changes are saved right away. Video is deleted when you quit.", v.style(type_style(13.0, ui.FACE_REGULAR, QUIET)))
+                    v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+                    button(mut v, "done", "Done", true, .Open { menu: .None })
+                }
+            }
+        }
+    }
+}
+
+fn setting(mut v: ui.View<sbe.Msg>, key: str, title: str, about: str, body: |mut ui.View<sbe.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("title", title, v.style(type_style(14.0, ui.FACE_SEMIBOLD, TEXT)))
+        v.text("about", about, v.style(type_style(13.0, ui.FACE_REGULAR, QUIET)))
+        v.spacer("gap", .Fill, .Fixed { pt: 6.0 })
+        body(mut v)
+    }
+}
+
+/// A row of choices, one of them on.
+fn options(mut v: ui.View<sbe.Msg>, labels: [str], values: [u64], current: u64, pick: |u64| -> sbe.Msg) {
+    v.row("options", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0..labels.len() {
+            let on = values[i] == current
+            let st = v.style(ui.Style {
+                radius: 7.0, pad: ui.Insets.xy(4.0, 0.0), bg: .Some(if on { ink(ACCENT) } else { white(0.08) })
+                hover_bg: .Some(if on { ink(ACCENT) } else { white(0.15) }), pressed_bg: .Some(if on { ink(ACCENT) } else { white(0.2) })
+                color: .Some(ink(if on { ON_ACCENT } else { TEXT })), font: ui.Font.aligned(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+            })
+            v.button_box("o${values[i]}", labels[i], .Fill, .Fixed { pt: 32.0 }, st, pick(values[i]))
+            if on { v.describe(ui.SELECTED, "") }
+        }
+    }
+}
+
+fn notice(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let .Some(text) = a.notice else { return }
+    v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 24.0, top: 64.0, right: 24.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center, style: v.style(ui.Style { bg: .Some(ink(0x2a2d31)), border_w: 1.0, border: .Some(ink(0x44484d)), radius: 10.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 8.0 }, fade_enter: true }) }) { mut v =>
+            v.text("text", text, v.style(type_style(14.0, ui.FACE_MEDIUM, TEXT)))
+            icon(mut v, "close", "Dismiss", "xmark", 12.0, .Dismiss)
+        }
+    }
+}

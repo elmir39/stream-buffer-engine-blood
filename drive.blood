@@ -1,0 +1,98 @@
+/// Runs the real app without showing a window and operates it from a script, for end-to-end tests:
+///
+///     stream-buffer --script script.txt
+///
+/// Each line of the script is a time in seconds and a command:
+///
+///     2.0 click root/home/card/entry/watch     press and release at the middle of a control
+///     2.0 at 0.25 root/player/seek             the same, a quarter of the way across
+///     2.0 type kick.com/someone                type into the focused field
+///     2.0 key space                            press a key
+///     2.0 shot out.png                         save what's on the screen
+///     2.0 say                                  print the playback state
+///     2.0 quit
+namespace sbe.drive
+
+struct Step { at_ms: u64, verb: str, rest: str }
+
+pub struct Script {
+    steps: Vec<Step> = []
+    next: u64 = 0
+    began_ms: u64 = 0
+    /// A step named something that wasn't on the screen.
+    failed: bool = false
+}
+
+/// Carries out the steps that are due. Returns false when the script says to quit.
+pub fn Script.play(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>, mut sh: ui.Window, line: sbe.Timeline, now_ms: u64) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    if p.began_ms == 0 { p.began_ms = now_ms }
+    while p.next < p.steps.len() && now_ms - p.began_ms >= p.steps[p.next].at_ms {
+        let s = p.steps[p.next].clone()
+        p.next += 1
+        match s.verb {
+            "quit" => return false
+            "say" => std.sys.Stdio.eprintln(state(app, now_ms - p.began_ms))
+            "shot" => if !sh.screenshot(s.rest) { std.sys.Stdio.eprintln("FAIL no screenshot ${s.rest}"); p.failed = true }
+            "type" => send(mut app, mut scene, line, .Commit { text: s.rest.clone() })
+            "key" => send(mut app, mut scene, line, .Key { key: key_of(s.rest) })
+            _ => {
+                let share: f32 = 0.5
+                let name = s.rest.clone()
+                if s.verb == "at" {
+                    let cut = name.find(" ") catch { std.NotFound { .. } => 0 }
+                    share = (std.num.parse_f64(name[0..cut]) ?? 0.5).to_f32()
+                    name = name[cut + 1..name.len()].clone()
+                }
+                if scene.rect_of(id_of(name)) is .Some(r) {
+                    let x = r.x + r.w * share
+                    let y = r.y + r.h * 0.5
+                    send(mut app, mut scene, line, .Move { x, y })
+                    send(mut app, mut scene, line, .Down { x, y })
+                    send(mut app, mut scene, line, .Up { x, y })
+                } else {
+                    std.sys.Stdio.eprintln("FAIL nothing on screen called $name")
+                    p.failed = true
+                }
+            }
+        }
+    }
+    true
+}
+
+fn send(mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>, line: sbe.Timeline, ev: ui.Input) {
+    scene.input_with(mut app, ev, sbe.view.draw) { mut a, move m, move c => a.handle(line, move m); move c }
+}
+
+pub fn parse(text: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for raw in text.lines() {
+        let l = raw.trim()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let a = l.find(" ") catch { std.NotFound { .. } => continue }
+        let b = l.find_from(" ", a + 1) catch { std.NotFound { .. } => l.len() }
+        let at = std.num.parse_f64(l[0..a]) ?? 0.0
+        out.push(Step { at_ms: (at * 1000.0).to_u64(), verb: l[a + 1..b].clone(), rest: if b < l.len() { l[b + 1..l.len()].clone() } else { "" } })
+    }
+    out
+}
+
+fn id_of(path: str) -> ui.Id {
+    let id: Option<ui.Id> = .None
+    for part in path.split("/") {
+        id = .Some(match id { .None => ui.key(part), .Some(up) => up.child(part) })
+    }
+    id ?? ui.Id.none()
+}
+
+fn key_of(name: str) -> ui.KeyIn {
+    match name {
+        "space" => .Space, "enter" => .Enter, "escape" => .Escape, "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down
+        _ => .Char { ch: name.byte(0).to_u32() }
+    }
+}
+
+fn state(a: sbe.App, ms: u64) -> str {
+    let play = match a.play { .Nothing => "nothing", .Waiting { .. } => "waiting", .Running { .. } => "running", .Finished => "finished" }
+    let stage = match a.stage { .Idle => "idle", .Finding => "finding", .Running => "running", .Failed { why } => "failed ($why)" }
+    "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)} pos=${std.text.fmt_f64_fixed(a.pos, 2)} first=${std.text.fmt_f64_fixed(a.range.first, 1)} end=${std.text.fmt_f64_fixed(a.range.end, 1)} live=${a.range.at_live} paused=${a.paused} holding=${a.holding} play=$play stage=$stage bytes=${a.range.bytes} quality=${a.quality} stumbles=${a.stumbles}"
+}

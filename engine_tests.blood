@@ -1,0 +1,37 @@
+namespace sbe.engine
+
+test "the quality limit picks the best that fits" {
+    let v: Vec<sbe.hls.Variant> = []
+    for h in [1080u64, 720, 480] { v.push(sbe.hls.Variant { height: h, fps: 30, bandwidth: h * 1000, uri: "" }) }
+    assert pick(v, 0) == 0
+    assert pick(v, 720) == 1
+    assert pick(v, 600) == 2
+    assert pick(v, 100) == 2
+}
+
+test "yt-dlp's errors become plain sentences" {
+    assert explain("WARNING: x\nERROR: [kick:live] abc: The channel is currently offline\n") == "This channel is offline right now."
+    assert explain("ERROR: Unsupported URL: https://a.b") == "No stream was found at this link."
+    assert explain("") == "The stream couldn't be opened."
+}
+
+test "the stream address and title are read from yt-dlp" {
+    let s = read_source(r#"{"title":"Late show","uploader":"Ana","url":"https://a/1.m3u8","manifest_url":"https://a/m.m3u8"}"#)
+    assert s is .Some(x) && x.playlist == "https://a/m.m3u8" && x.title == "Ana – Late show"
+    assert read_source(r#"{"title":"x","url":"https://a/1.m3u8","manifest_url":null}"#) is .Some(y) && y.playlist == "https://a/1.m3u8"
+    assert read_source("not json") is .None
+    assert read_source("{}") is .None
+}
+
+test "only links to local addresses may reach the local network" {
+    assert is_local("http://127.0.0.1:8080/live.m3u8")
+    assert !is_local("https://kick.com/127.0.0.1")
+}
+
+test "a new link starts from nothing" {
+    let h = Hub { root: "/x" }
+    h.load("https://a.b/1")
+    h.line.end = 50.0
+    h.load("https://a.b/2")
+    assert h.gen == 2 && h.line.end == 0.0 && h.folder() == "/x/2" && h.stage is .Finding
+}

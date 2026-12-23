@@ -1,0 +1,356 @@
+/// The app's state and rules, with no window, player or network. Messages from the screen and a
+/// regular `tick` change the state and queue `Act`s, which the main loop carries out.
+namespace sbe
+
+pub enum Stage {
+    Idle
+    /// Looking up the stream behind the link.
+    Finding
+    Running
+    Failed { why: str }
+}
+
+/// What the player is meant to be doing.
+@derive(Copy, Eq, Show)
+pub enum Play {
+    Nothing
+    /// Starts at segment `id` once enough is saved. `show` is false when the viewer is paused and
+    /// their place was dropped: the old picture stays until they press play.
+    Waiting { id: u64, show: bool }
+    /// Playing the run that began with segment `id`, which starts at `base`.
+    Running { id: u64, base: f64 }
+    Finished
+}
+
+/// Something for the main loop to do.
+@derive(Eq, Show)
+pub enum Act {
+    Load { link: str }
+    Open { id: u64, feed: Feed, pause: bool }
+    Feed { feed: Feed }
+    Pause { on: bool }
+    Volume
+    Close
+    Save
+}
+
+@derive(Copy, Eq, Show)
+pub enum Menu { None, Settings, Quality }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Link { text: str }
+    Watch
+    WatchThis { link: str }
+    Home
+    Return
+    Toggle
+    Skip { forward: bool }
+    Scrub { at: f64, done: bool }
+    ScrubCancel
+    Hover { at: Option<f64> }
+    GoLive
+    Louder { up: bool }
+    Volume { percent: u64 }
+    Mute
+    Fullscreen
+    Open { menu: Menu }
+    Keep { minutes: u64 }
+    Height { height: u64 }
+    SkipStep { seconds: u64 }
+    Moved
+    Dismiss
+}
+
+/// The saved range as the screen shows it. Times are seconds on the stream's timeline.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    first: f64 = 0.0
+    end: f64 = 0.0
+    /// Where "Go live" lands.
+    edge: f64 = 0.0
+    at_live: bool = false
+    live: bool = true
+    ended: bool = false
+    bytes: u64 = 0
+}
+
+pub struct App {
+    settings: Settings
+    field: str = ""
+    home: bool = true
+    menu: Menu = .None
+    stage: Stage = .Idle
+    link: str = ""
+    title: str = ""
+    qualities: Vec<sbe.hls.Variant> = []
+    quality: str = ""
+    /// Trouble the downloader is working through, such as a lost connection.
+    trouble: Option<str> = .None
+    /// VLC is missing or wouldn't start.
+    no_player: bool = false
+    play: Play = .Nothing
+    paused: bool = false
+    /// Playback is waiting for more video to be saved.
+    holding: bool = false
+    pos: f64 = 0.0
+    range: Range = Range {}
+    scrub: Option<f64> = .None
+    hover: Option<f64> = .None
+    muted: bool = false
+    fullscreen: bool = false
+    notice: Option<str> = .None
+    notice_ms: u64 = 0
+    now_ms: u64 = 0
+    /// When the pointer or a key was last used, for hiding the controls.
+    used_ms: u64 = 0
+    acts: Vec<Act> = []
+    told_feed: Option<Feed> = .None
+    told_pause: bool = false
+    seen_at: f64 = 0.0
+    seen_ms: u64 = 0
+    stumbles: u64 = 0
+    image: ui.ImageId = ui.ImageId.none()
+    frame_w: f32 = 16.0
+    frame_h: f32 = 9.0
+}
+
+/// Playback pauses when less than this is left, so the player never runs dry.
+const HOLD_BELOW: f64 = 1.0
+/// and goes on once this much is saved.
+const HOLD_UNTIL: f64 = 2.5
+/// A player that shows no progress for this long is reopened.
+const STUCK_MS: u64 = 5000
+/// A player that got this far, in seconds, is working again.
+const HEALTHY_AFTER: f64 = 8.0
+const HIDE_MS: u64 = 2800
+const NOTICE_MS: u64 = 6000
+/// How many segments past the oldest one to land on when the viewer's place was dropped. Landing
+/// on the oldest itself would lose the place again right away.
+const EVICT_MARGIN: u64 = 3
+
+pub fn App.new(move settings: Settings) -> App { App { settings: move settings } }
+
+/// The link as the app will use it, or nothing if it isn't one.
+pub fn clean_link(text: str) -> Option<str> {
+    let t = text.trim()
+    if t.is_empty() || t.contains(" ") || t.contains("\n") { return .None }
+    if t.starts_with("https://") || t.starts_with("http://") {
+        return if t.ends_with("://") { .None } else { .Some(t.clone()) }
+    }
+    if t.contains("://") || !t.contains(".") || t.starts_with("-") { return .None }
+    .Some("https://$t")
+}
+
+pub fn App.volume(a: App) -> u64 { if a.muted { 0 } else { a.settings.volume } }
+
+pub fn App.controls_visible(a: App) -> bool {
+    a.paused || a.scrub is .Some(_) || !(a.menu is .None) || !(a.play is .Running { .. }) || a.now_ms < a.used_ms + HIDE_MS
+}
+
+pub fn App.say(mut a: App, text: str) {
+    a.notice = .Some(text.clone())
+    a.notice_ms = a.now_ms
+}
+
+fn App.watch(mut a: App, text: str) {
+    let .Some(link) = clean_link(text) else {
+        a.say("That doesn't look like a link. Try something like kick.com/channel.")
+        return
+    }
+    a.settings.remember(link)
+    a.field = link.clone()
+    a.link = link.clone()
+    a.title = ""
+    a.home = false
+    a.menu = .None
+    a.stage = .Finding
+    a.qualities = []
+    a.quality = ""
+    a.trouble = .None
+    a.play = .Nothing
+    a.paused = false
+    a.holding = false
+    a.pos = 0.0
+    a.range = Range {}
+    a.scrub = .None
+    a.hover = .None
+    a.notice = .None
+    a.stumbles = 0
+    a.image = ui.ImageId.none()
+    a.acts.push(.Close)
+    a.acts.push(.Load { link })
+    a.acts.push(.Save)
+}
+
+/// Moves the viewer to segment `ix`.
+fn App.jump(mut a: App, t: Timeline, ix: u64, show: bool) {
+    a.play = .Waiting { id: t.entries[ix].id, show }
+    a.pos = t.entries[ix].start
+    a.holding = false
+    a.told_feed = .None
+    a.acts.push(.Close)
+}
+
+pub fn App.seek(mut a: App, t: Timeline, to: f64) {
+    let .Some(ix) = t.aim(a.pos, to) else { return }
+    a.jump(t, ix, true)
+}
+
+/// Handles a message. `t` is the timeline as it is now.
+pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
+    // The screen fades back in for anything the viewer does.
+    a.used_ms = a.now_ms
+    let started = !(a.play is .Nothing)
+    match move msg {
+        .Link { text } => a.field = text
+        .Watch => { let text = a.field.clone(); a.watch(text) }
+        .WatchThis { link } => a.watch(link)
+        .Home => { a.home = true; a.menu = .None; a.paused = true; a.scrub = .None }
+        .Return => if !(a.stage is .Idle) { a.home = false; a.paused = false }
+        .Toggle => if a.play is .Finished { a.paused = false; a.seek(t, t.first()) } else if started { a.paused = !a.paused; a.notice_ms = a.now_ms }
+        .Skip { forward } => if started {
+            let step = a.settings.skip_seconds.to_f64()
+            a.seek(t, if forward { a.pos + step } else { a.pos - step })
+        }
+        .Scrub { at, done } => if started {
+            let to = a.range.first + at * (a.range.end - a.range.first)
+            if done { a.scrub = .None; a.hover = .None; a.seek(t, to) } else { a.scrub = .Some(to) }
+        }
+        .ScrubCancel => a.scrub = .None
+        .Hover { at } => a.hover = match at { .Some(r) => .Some(a.range.first + r * (a.range.end - a.range.first)), .None => .None }
+        .GoLive => if t.live_index() is .Some(ix) && started && t.live { a.paused = false; a.jump(t, ix, true) }
+        .Louder { up } => {
+            let v = a.volume()
+            a.set_volume(if up { std.num.min(v + 5, 100) } else if v > 5 { v - 5 } else { 0 })
+        }
+        .Volume { percent } => a.set_volume(std.num.min(percent, 100))
+        .Mute => {
+            a.muted = !a.muted
+            if !a.muted && a.settings.volume == 0 { a.settings.volume = 50; a.acts.push(.Save) }
+            a.acts.push(.Volume)
+        }
+        .Fullscreen => a.fullscreen = !a.fullscreen
+        .Open { menu } => a.menu = if a.menu == menu { .None } else { menu }
+        .Keep { minutes } => { a.settings.keep_minutes = minutes; a.acts.push(.Save) }
+        .Height { height } => { a.settings.max_height = height; a.menu = if a.menu is .Quality { .None } else { a.menu }; a.acts.push(.Save) }
+        .SkipStep { seconds } => { a.settings.skip_seconds = seconds; a.acts.push(.Save) }
+        .Moved => ()
+        .Dismiss => a.notice = .None
+    }
+}
+
+fn App.set_volume(mut a: App, percent: u64) {
+    a.settings.volume = percent
+    a.muted = false
+    a.acts.push(.Volume)
+    a.acts.push(.Save)
+}
+
+/// Advances playback. Called many times a second with the player's latest report.
+pub fn App.tick(mut a: App, t: Timeline, r: sbe.player.Report, now_ms: u64) {
+    a.now_ms = now_ms
+    // Someone who paused and walked away should still find the message when they come back.
+    let away = a.paused && !a.home
+    if a.notice is .Some(_) && !away && now_ms >= a.notice_ms + NOTICE_MS { a.notice = .None }
+    if t.entries.is_empty() { return }
+    if a.play is .Nothing && a.stage is .Running {
+        let ix = t.live_index() ?? 0
+        a.jump(t, ix, true)
+    }
+    match a.play {
+        .Running { id, base } => a.run(t, r, id, base)
+        .Waiting { id, show } => a.wait(t, id, show)
+        _ => ()
+    }
+    let edge = t.entries[t.live_index() ?? 0].start
+    a.range = Range { first: t.first(), end: t.end, edge, at_live: t.is_live(a.pos), live: t.live, ended: t.ended, bytes: t.bytes() }
+}
+
+fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {
+    if id >= t.next_id {
+        if t.ended { a.play = .Finished; a.pos = t.end; a.holding = false } else { a.holding = true }
+        return
+    }
+    let at = t.find(id)
+    if at is .None {
+        a.dropped(t)
+        return
+    }
+    let ix = at ?? 0
+    a.pos = t.entries[ix].start
+    if t.entries[ix].slot is .Lost {
+        a.play = .Waiting { id: id + 1, show }
+        return
+    }
+    let feed = t.feed(ix)
+    let enough = feed.until > id && (feed.closed || feed.end - a.pos >= HOLD_UNTIL)
+    a.holding = !enough
+    if !enough || (a.paused && !show) { return }
+    a.play = .Running { id, base: a.pos }
+    a.told_feed = .Some(feed)
+    a.told_pause = a.paused
+    a.seen_at = 0.0
+    a.seen_ms = a.now_ms
+    a.acts.push(.Open { id, feed, pause: a.paused })
+}
+
+/// The viewer's place was deleted to stay within the limit.
+fn App.dropped(mut a: App, t: Timeline) {
+    let ix = std.num.min(EVICT_MARGIN, t.live_index() ?? 0)
+    if !(a.play is .Waiting { show: false, .. }) {
+        a.say(if a.paused { "The saved video reached its limit while you were paused, so the oldest part was deleted." } else { "The saved video reached its limit, so you moved ahead to the oldest part that's left." })
+    }
+    a.jump(t, ix, !a.paused)
+}
+
+fn App.run(mut a: App, t: Timeline, r: sbe.player.Report, id: u64, base: f64) {
+    if r.state is .None { return }
+    if r.state is .Failed { a.stumble(t); return }
+    a.pos = std.num.max(a.pos, base + r.at)
+    if a.pos < t.first() - 0.5 { a.dropped(t); return }
+    // The player never reads backwards, so the run is measured from where the viewer is.
+    let ix = std.num.max(t.at(a.pos) ?? 0, t.find(id) ?? 0)
+    let feed = t.feed(ix)
+    if feed.until > t.entries[ix].id && a.told_feed != .Some(feed) {
+        a.told_feed = .Some(feed)
+        a.acts.push(.Feed { feed })
+    }
+    let known = a.told_feed ?? feed
+    if a.pos > known.end { a.pos = known.end }
+    if r.state is .Ended {
+        if known.closed { a.pos = known.end; a.play = .Waiting { id: known.until, show: true }; a.told_feed = .None } else { a.stumble(t) }
+        return
+    }
+    let left = known.end - a.pos
+    if known.closed || left >= HOLD_UNTIL { a.holding = false } else if left < HOLD_BELOW { a.holding = true }
+    let pause = a.paused || a.holding
+    if pause != a.told_pause {
+        a.told_pause = pause
+        a.acts.push(.Pause { on: pause })
+    }
+    if r.at > HEALTHY_AFTER { a.stumbles = 0 }
+    if pause || r.at != a.seen_at {
+        a.seen_at = r.at
+        a.seen_ms = a.now_ms
+    } else if a.now_ms >= a.seen_ms + STUCK_MS {
+        a.stumble(t)
+    }
+}
+
+/// The player broke. It is reopened in the same place, and past it if that keeps failing.
+fn App.stumble(mut a: App, t: Timeline) {
+    a.stumbles += 1
+    let ix = t.at(a.pos) ?? 0
+    let last = t.entries.len() - 1
+    a.jump(t, if a.stumbles > 2 { std.num.min(ix + 1, last) } else { ix }, true)
+}
+
+/// The segment downloads should be planned around.
+pub fn App.focus(a: App, t: Timeline) -> u64 {
+    match a.play {
+        .Waiting { id, .. } => id
+        .Running { .. } => if t.at(a.pos) is .Some(ix) { t.entries[ix].id } else { 0 }
+        _ => if t.live_index() is .Some(ix) { t.entries[ix].id } else { 0 }
+    }
+}

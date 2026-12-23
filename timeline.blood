@@ -123,17 +123,27 @@ pub fn Timeline.aim(t: Timeline, from: f64, to: f64) -> Option<u64> {
     .Some(std.num.min(ix, last))
 }
 
-/// How far playback can go from `pos` without waiting for a download.
-pub fn Timeline.loaded_until(t: Timeline, pos: f64) -> f64 {
-    let .Some(ix) = t.at(pos) else { return pos }
-    let until = pos
+/// The run of segments one player can read without a break.
+@derive(Copy, Eq, Show)
+pub struct Feed {
+    /// The first id it must not read yet.
+    until: u64
+    /// Where that id starts.
+    end: f64
+    /// Nothing can be added: the run stops at a clock restart, a lost segment or the stream's end.
+    closed: bool
+}
+
+pub fn Timeline.feed(t: Timeline, from: u64) -> Feed {
+    let ix = from
     while ix < t.entries.len() {
         let e = t.entries[ix].slot
-        if !(e is .Ready | .Lost) { break }
-        until = t.entries[ix].start + t.entries[ix].duration
+        if !(e is .Ready) || (ix > from && t.entries[ix].cut) { break }
         ix += 1
     }
-    std.num.max(until, pos)
+    let end = if ix > from { t.entries[ix - 1].start + t.entries[ix - 1].duration } else { t.entries[from].start }
+    if ix == t.entries.len() { return Feed { until: t.next_id, end, closed: t.ended } }
+    Feed { until: t.entries[ix].id, end, closed: t.entries[ix].slot is .Lost || (ix > from && t.entries[ix].cut) }
 }
 
 /// The next segment to download and marks it as loading. What the viewer needs next comes first,
@@ -198,15 +208,6 @@ pub fn Timeline.evict(mut t: Timeline, max: f64, focus: u64) -> Vec<u64> {
     }
     if k > 0 { t.entries = t.entries.slice(k, t.entries.len()) }
     gone
-}
-
-/// The first id after `id` that the player must not run into: a restart of the video clock, or
-/// the end of a finished stream. 0 means there is none yet.
-pub fn Timeline.stop_id(t: Timeline, id: u64) -> u64 {
-    for i in (t.find(id) ?? 0)..t.entries.len() {
-        if t.entries[i].cut && t.entries[i].id > id { return t.entries[i].id }
-    }
-    if t.ended { t.next_id } else { 0 }
 }
 
 pub fn Timeline.bytes(t: Timeline) -> u64 {

@@ -45,7 +45,9 @@ test "missed segments leave a hole in time and restart the clock" {
     let _ = t.merge(live(0, 3))
     let _ = t.merge(live(5, 2))
     assert t.entries[3].start == 10.0 && t.entries[3].cut
-    assert t.stop_id(1) == 4
+    ready(mut t)
+    assert t.feed(0) == Feed { until: 4, end: 6.0, closed: true }
+    assert t.feed(3) == Feed { until: 6, end: 14.0, closed: false }
     assert t.at(7.0) == .Some(3)
 }
 
@@ -89,10 +91,11 @@ test "a segment is retried, then given up so playback can pass it" {
     let _ = t.merge(live(0, 3))
     ready(mut t)
     t.entries[1].slot = .Loading
-    assert t.loaded_until(0.0) == 2.0
+    assert t.feed(0) == Feed { until: 2, end: 2.0, closed: false }
     for _ in 1..MAX_TRIES { assert !t.failed(2) }
     assert t.failed(2)
-    assert t.loaded_until(0.0) == 6.0
+    assert t.feed(0) == Feed { until: 2, end: 2.0, closed: true }
+    assert t.feed(2).until == 4
 }
 
 test "a download that finishes after its segment was dropped is reported" {
@@ -113,5 +116,6 @@ test "a recording is kept whole and fetched near the viewer" {
     let n: u64 = 0
     while t.take_wanted(1) is .Some(_) { n += 1 }
     assert n == 46
-    assert t.stop_id(1) == 201
+    ready(mut t)
+    assert t.feed(0) == Feed { until: 201, end: 400.0, closed: true }
 }
