@@ -71,6 +71,8 @@ def serve(folder, port=0):
             self.reply(200, "\n".join(out).encode())
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    # The app hangs up mid-download when it quits, which is not an error here.
+    server.handle_error = lambda *_: None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
