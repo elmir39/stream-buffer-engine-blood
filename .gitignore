@@ -10,3 +10,4 @@
 /dist/
 /stream-buffer
 *.log
+__pycache__/

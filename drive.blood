@@ -6,7 +6,10 @@
 ///
 ///     2.0 click root/home/card/entry/watch     press and release at the middle of a control
 ///     2.0 at 0.25 root/player/seek             the same, a quarter of the way across
+///     2.0 drag 0.8 root/player/seek            press in the middle, slide to that share, release
+///     2.0 wake                                 move the pointer, which brings the controls back
 ///     2.0 type kick.com/someone                type into the focused field
+///     2.0 clear                                empty the link field
 ///     2.0 key space                            press a key
 ///     2.0 shot out.png                         save what's on the screen
 ///     2.0 say                                  print the playback state
@@ -34,6 +37,17 @@ pub fn Script.play(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>
             "say" => std.sys.Stdio.eprintln(state(app, now_ms - p.began_ms))
             "shot" => if !sh.screenshot(s.rest) { std.sys.Stdio.eprintln("FAIL no screenshot ${s.rest}"); p.failed = true }
             "type" => send(mut app, mut scene, line, .Commit { text: s.rest.clone() })
+            "wake" => send(mut app, mut scene, line, .Move { x: 300.0, y: 300.0 })
+            "drag" => {
+                let cut = s.rest.find(" ") catch { std.NotFound { .. } => 0 }
+                let to = (std.num.parse_f64(s.rest[0..cut]) ?? 0.5).to_f32()
+                let on = scene.rect_of(id_of(s.rest[cut + 1..s.rest.len()])) ?? ui.Rect.zero()
+                let y = on.y + on.h * 0.5
+                send(mut app, mut scene, line, .Down { x: on.x + on.w * 0.5, y })
+                for i in 1..9u64 { send(mut app, mut scene, line, .Move { x: on.x + on.w * (0.5 + (to - 0.5) * i.to_f32() / 8.0), y: y - i.to_f32() * 10.0 }) }
+                send(mut app, mut scene, line, .Up { x: on.x + on.w * to, y: y - 80.0 })
+            }
+            "clear" => { app.field = ""; scene.invalidate() }
             "key" => send(mut app, mut scene, line, .Key { key: key_of(s.rest) })
             _ => {
                 let share: f32 = 0.5
@@ -46,6 +60,10 @@ pub fn Script.play(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>
                 if scene.rect_of(id_of(name)) is .Some(r) {
                     let x = r.x + r.w * share
                     let y = r.y + r.h * 0.5
+                    if !ui.Rect.new(0.0, 0.0, scene.draft.vp().w, scene.draft.vp().h).contains(x, y) {
+                        std.sys.Stdio.eprintln("FAIL $name is outside the window")
+                        p.failed = true
+                    }
                     send(mut app, mut scene, line, .Move { x, y })
                     send(mut app, mut scene, line, .Down { x, y })
                     send(mut app, mut scene, line, .Up { x, y })
@@ -93,6 +111,6 @@ fn key_of(name: str) -> ui.KeyIn {
 
 fn state(a: sbe.App, ms: u64) -> str {
     let play = match a.play { .Nothing => "nothing", .Waiting { .. } => "waiting", .Running { .. } => "running", .Finished => "finished" }
-    let stage = match a.stage { .Idle => "idle", .Finding => "finding", .Running => "running", .Failed { why } => "failed ($why)" }
-    "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)} pos=${std.text.fmt_f64_fixed(a.pos, 2)} first=${std.text.fmt_f64_fixed(a.range.first, 1)} end=${std.text.fmt_f64_fixed(a.range.end, 1)} live=${a.range.at_live} paused=${a.paused} holding=${a.holding} play=$play stage=$stage bytes=${a.range.bytes} quality=${a.quality} stumbles=${a.stumbles}"
+    let stage = match a.stage { .Idle => "idle", .Finding => "finding", .Running => "running", .Failed { .. } => "failed" }
+    "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)} pos=${std.text.fmt_f64_fixed(a.pos, 2)} first=${std.text.fmt_f64_fixed(a.range.first, 1)} end=${std.text.fmt_f64_fixed(a.range.end, 1)} live=${a.range.at_live} paused=${a.paused} holding=${a.holding} play=$play stage=$stage bytes=${a.range.bytes} quality=${a.quality} stumbles=${a.stumbles} home=${a.home} field=${a.field}"
 }

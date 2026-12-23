@@ -13,7 +13,7 @@ pub fn main() -> u8 {
             let text = std.sys.Fs.read_text(args[1]) catch { _ => { std.sys.Stdio.eprintln("The script couldn't be read."); return 2 } }
             return run(ui.SurfaceMode.Headless {}, sbe.drive.Script { steps: sbe.drive.parse(text) })
         }
-        run(ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 460.0 }, sbe.drive.Script {})
+        run(ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 540.0 }, sbe.drive.Script {})
     }
 }
 

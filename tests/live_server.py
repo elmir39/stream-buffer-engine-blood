@@ -3,6 +3,7 @@
 Each second of video shows its own number, so a screenshot proves which moment is on screen.
   /live.m3u8      live, two-second segments, the last 6 listed
   /master.m3u8    the same stream in two qualities
+  /long.m3u8      live, with 54 seconds already listed
   /ends.m3u8      stops being live after 16 seconds
   /video.m3u8     a finished recording
   /flaky.m3u8     live, but the network is down from second 8 to second 20
@@ -26,7 +27,8 @@ def make(folder):
 
 
 def serve(folder, port=0):
-    began = time.time()
+    # The clock starts with the first request, so a slow app start doesn't matter.
+    began = None
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -41,6 +43,8 @@ def serve(folder, port=0):
             self.wfile.write(body)
 
         def do_GET(self):
+            nonlocal began
+            began = began or time.time()
             path = self.path.split("?")[0].strip("/")
             age = time.time() - began
             down = 8 < age < 20 and (path.startswith("flaky") or "flaky" in self.path)
@@ -53,10 +57,11 @@ def serve(folder, port=0):
                 return self.reply(200, b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360\nlow.m3u8\n"
                                        b"#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nlive.m3u8\n")
             name = path.removesuffix(".m3u8")
-            if name not in ("live", "low", "ends", "video", "flaky"): return self.reply(404, b"no")
+            if name not in ("live", "low", "ends", "video", "flaky", "long"): return self.reply(404, b"no")
             total = SECONDS // SEG
             newest = min(int(age // SEG) + WINDOW, total)
             first, done = max(newest - WINDOW, 0), newest == total
+            if name == "long": newest = min(newest + 21, total); first, done = max(newest - 27, 0), newest == total
             if name == "ends" and age > 16: newest, first, done = 8 + WINDOW, 8, True
             if name == "video": newest, first, done = 20, 0, True
             out = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", f"#EXT-X-MEDIA-SEQUENCE:{first}"]

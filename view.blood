@@ -6,6 +6,9 @@ const PANEL: u32 = 0x1c1e21
 const LINE: u32 = 0x34373b
 const TEXT: u32 = 0xf0efec
 const QUIET: u32 = 0xa3a6aa
+const FAINT: u32 = 0x7b7f84
+/// Quiet text that still reads on top of bright video.
+const ON_VIDEO: u32 = 0xd5d6d6
 const ACCENT: u32 = 0xf2b84b
 const ON_ACCENT: u32 = 0x1d1503
 const LIVE: u32 = 0xff5a4f
@@ -42,16 +45,16 @@ pub fn size_text(bytes: u64) -> str {
 pub fn draw(a: sbe.App, mut v: ui.View<sbe.Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(if a.home { BG } else { 0x000000 })), pad: ui.Insets.zero() }) }) { mut v =>
         if a.home { home(a, mut v) } else { player(a, mut v) }
+        if a.menu is .Settings { settings(a, mut v) }
         notice(a, mut v)
     }
-    if a.menu is .Settings { settings(a, mut v) }
 }
 
 /// A button in the app's own colours.
 fn button(mut v: ui.View<sbe.Msg>, key: str, label: str, primary: bool, move msg: sbe.Msg) {
     let bg = if primary { ink(ACCENT) } else { white(0.10) }
     let st = v.style(ui.Style {
-        pad: ui.Insets.xy(16.0, 0.0), radius: 8.0, bg: .Some(bg)
+        pad: ui.Insets.xy(16.0, 10.0), radius: 8.0, bg: .Some(bg)
         hover_bg: .Some(if primary { ink(0xffcb66) } else { white(0.17) })
         pressed_bg: .Some(if primary { ink(0xd9a03a) } else { white(0.23) })
         color: .Some(ink(if primary { ON_ACCENT } else { TEXT })), font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
@@ -80,7 +83,7 @@ fn home(a: sbe.App, mut v: ui.View<sbe.Msg>) {
             v.row("entry", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
                 let st = v.style(ui.Style {
                     bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), hover_border: .Some(ink(0x55595e)), radius: 8.0
-                    pad: ui.Insets.xy(12.0, 10.0), color: .Some(ink(TEXT)), caret_ink: .Some(ink(ACCENT))
+                    pad: ui.Insets.xy(12.0, 10.0), color: .Some(ink(if a.field.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(ACCENT))
                 })
                 v.field("link", "Stream link", a.field, ui.FieldSpec { h: .Fixed { pt: 38.0 }, font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: st }) { move text => sbe.Msg.Link { text } }
                 v.on_key(.Enter, ui.Mods {}, .Watch)
@@ -201,8 +204,10 @@ fn paused_mark(mut v: ui.View<sbe.Msg>) {
 
 fn finished(mut v: ui.View<sbe.Msg>) {
     v.col("finished", centred(mut v)) { mut v =>
-        v.text("title", "The stream has ended", v.style(type_style(20.0, ui.FACE_SEMIBOLD, TEXT)))
-        button(mut v, "replay", "Watch from the start", true, .Toggle)
+        v.col("card", ui.Box { w: .Hug, align: .Center, gap: 14.0, style: v.style(ui.Style { bg: .Some(black(0.75)), radius: 14.0, pad: ui.Insets.xy(28.0, 22.0) }) }) { mut v =>
+            v.text("title", "The stream has ended", v.style(type_style(18.0, ui.FACE_SEMIBOLD, TEXT)))
+            button(mut v, "replay", "Watch from the start", true, .Toggle)
+        }
     }
 }
 
@@ -218,8 +223,8 @@ fn failed(a: sbe.App, why: str, mut v: ui.View<sbe.Msg>) {
 }
 
 fn top_bar(a: sbe.App, mut v: ui.View<sbe.Msg>) {
-    let fade = ui.Gradient { from: black(0.72), to: black(0.0), vertical: true }
-    v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, gap: 8.0, align: .Start, style: v.style(ui.Style { overlay: true, gradient: .Some(fade), pad: ui.Insets { left: 12.0, top: 12.0, right: 14.0, bottom: 0.0 } }) }) { mut v =>
+    let fade = ui.Gradient { from: black(0.9), to: black(0.0), vertical: true }
+    v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 96.0 }, gap: 8.0, align: .Start, style: v.style(ui.Style { overlay: true, gradient: .Some(fade), pad: ui.Insets { left: 12.0, top: 12.0, right: 14.0, bottom: 0.0 } }) }) { mut v =>
         icon(mut v, "back", "Back", "chevron.left", 16.0, .Home)
         v.col("titles", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, justify: .Center }) { mut v =>
             v.text("name", short_link(if a.title.is_empty() { a.link } else { a.title }, 90), v.style(type_style(14.0, ui.FACE_SEMIBOLD, TEXT)))
@@ -233,10 +238,10 @@ fn top_bar(a: sbe.App, mut v: ui.View<sbe.Msg>) {
 }
 
 fn bottom_bar(a: sbe.App, width: f32, mut v: ui.View<sbe.Msg>) {
-    let fade = ui.Gradient { from: black(0.0), to: black(0.82), vertical: true }
+    let fade = ui.Gradient { from: black(0.0), to: black(1.0), vertical: true }
     v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         if a.menu is .Quality { quality_menu(a, mut v) }
-        v.col("bar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: v.style(ui.Style { gradient: .Some(fade), pad: ui.Insets { left: BAR_PAD, top: 34.0, right: BAR_PAD, bottom: 12.0 } }) }) { mut v =>
+        v.col("bar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: v.style(ui.Style { gradient: .Some(fade), pad: ui.Insets { left: BAR_PAD, top: 70.0, right: BAR_PAD, bottom: 12.0 } }) }) { mut v =>
             seek_bar(a, width - BAR_PAD * 2.0, mut v)
             buttons(a, mut v)
         }
@@ -274,16 +279,18 @@ fn seek_bar(a: sbe.App, width: f32, mut v: ui.View<sbe.Msg>) {
             v.rect("knob", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(ink(TEXT)), radius: 7.0 }) })
         }
     }
-    v.on_drag { e => match e.kind {
-        .Start | .Move => .Some(sbe.Msg.Scrub { at: e.ratio_x().to_f64(), done: false })
-        .End => .Some(sbe.Msg.Scrub { at: e.ratio_x().to_f64(), done: true })
-        .Cancel => .Some(sbe.Msg.ScrubCancel)
-    } }
-    v.on_input { move e => match e.kind {
-        .Move => ui.Reply.Send(sbe.Msg.Hover { at: .Some(ui.clamp01(e.x / e.rect.w).to_f64()) })
-        .Leave => ui.Reply.Send(sbe.Msg.Hover { at: .None })
-        _ => ui.Reply.Pass
-    } }
+    let dragging = a.scrub is .Some(_)
+    v.on_input { move e =>
+        let share = ui.clamp01(e.x / std.num.max(e.rect.w, 1.0)).to_f64()
+        match e.kind {
+            .Down { .. } => ui.Reply.Send(sbe.Msg.Scrub { at: share, done: false })
+            .Move => ui.Reply.Send(if dragging { sbe.Msg.Scrub { at: share, done: false } } else { sbe.Msg.Hover { at: .Some(share) } })
+            .Up { .. } => ui.Reply.Send(sbe.Msg.Scrub { at: share, done: true })
+            .Cancel => ui.Reply.Send(sbe.Msg.ScrubCancel)
+            .Leave => ui.Reply.Send(sbe.Msg.Hover { at: .None })
+            _ => ui.Reply.Pass
+        }
+    }
 }
 
 fn buttons(a: sbe.App, mut v: ui.View<sbe.Msg>) {
@@ -297,10 +304,10 @@ fn buttons(a: sbe.App, mut v: ui.View<sbe.Msg>) {
         v.spacer("gap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         v.text("time", time_text(a), v.style(type_style(13.0, ui.FACE_MEDIUM, TEXT)))
         v.spacer("space", .Fill, .Fixed { pt: 1.0 })
-        if v.vp().w > 760.0 { v.text("saved", saved_text(a), v.style(type_style(13.0, ui.FACE_REGULAR, QUIET))) }
+        if v.vp().w > 760.0 { v.text("saved", saved_text(a), v.style(type_style(13.0, ui.FACE_REGULAR, ON_VIDEO))) }
         if a.range.live && !a.range.ended { live_button(a, mut v) }
         if a.qualities.len() > 1 {
-            v.button_box("quality", a.quality, .Hug, .Fixed { pt: 30.0 }, v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: 7.0, hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), color: .Some(ink(TEXT)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center) }), .Open { menu: .Quality })
+            v.button_box("quality", a.quality, .Hug, .Fixed { pt: 30.0 }, v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: 7.0, hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), color: .Some(ink(TEXT)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center) }), .Open { menu: .Quality })
         }
         icon(mut v, "full", "Full screen", if a.fullscreen { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, 15.0, .Fullscreen)
     }
@@ -397,7 +404,7 @@ fn options(mut v: ui.View<sbe.Msg>, labels: [str], values: [u64], current: u64, 
         for i in 0..labels.len() {
             let on = values[i] == current
             let st = v.style(ui.Style {
-                radius: 7.0, pad: ui.Insets.xy(4.0, 0.0), bg: .Some(if on { ink(ACCENT) } else { white(0.08) })
+                radius: 7.0, pad: ui.Insets.xy(4.0, 8.0), bg: .Some(if on { ink(ACCENT) } else { white(0.08) })
                 hover_bg: .Some(if on { ink(ACCENT) } else { white(0.15) }), pressed_bg: .Some(if on { ink(ACCENT) } else { white(0.2) })
                 color: .Some(ink(if on { ON_ACCENT } else { TEXT })), font: ui.Font.aligned(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
             })
