@@ -2,6 +2,8 @@
 
 Stream Buffer plays live streams from Kick, Twitch, and YouTube, and saves them to disk while you watch. When you pause and come back, playback continues from the frame where you stopped. It doesn't jump to live.
 
+It is especially useful for watch parties, such as a football match that you watch together with a streamer. You see the match on your own screen, and the streamer has to be at the same moment. Pause the stream until the two line up. The app then keeps that delay, where a normal player would jump back to live and lose it.
+
 It is a rewrite of [stream-buffer-engine](https://github.com/elmir39/stream-buffer-engine) in [Blood](https://github.com/anomalyco/blood).
 
 ![A paused stream, with the controls showing](docs/player.png)
@@ -36,19 +38,34 @@ Paste a link such as `kick.com/someone` and press Return. You can also paste the
 | Escape | Leave full screen, or close the settings |
 | Command-comma | Open the settings |
 
+## Line up with a streamer at a watch party
+
+1. Open the streamer's link, and start the match on your TV or in another window.
+2. Find a moment that you can see in both, such as the kick-off or the match clock.
+3. If the streamer is ahead of your match, pause the stream. Press Space again when your match reaches the same moment.
+4. If the streamer is behind your match, press Right to skip forward, or press L to go live. If the streamer is still behind, pause your match instead.
+
+The controls show how far behind live you are. If you need to stop for a while, pause both and start both again.
+
+For the last second or two, use pause and not the arrow keys. A skip lands on the start of a segment, which is usually about 2 seconds long on Kick.
+
 ## Change the settings
 
 Select the gear icon. The app applies and saves each change right away.
 
 | Setting | Choices | Default |
 |---|---|---|
-| Longest video to save | 10 min, 30 min, 1 hour, 2 hours, 4 hours, no limit | 1 hour |
+| Longest video to save | 10 min, 30 min, 1 hour, 2 hours, 4 hours, no limit, or your own number of minutes up to 10080 | 1 hour |
 | Highest quality | Best, 1080p, 720p, 480p, 360p | Best |
-| Skip step | 5, 10, 15, or 30 seconds | 10 seconds |
+| Skip step | 5, 10, 15, or 30 seconds, or your own number of seconds up to 600 | 10 seconds |
+
+To use your own number, type it in the **Other** field and press Return. Until then, nothing changes. Press Escape to cancel.
 
 An hour of 1080p video takes about 4 GB. If you stay paused for longer than the longest video to save, the app deletes the video at your place. It then moves you to the oldest video that it still has, and tells you.
 
-The settings are in `~/Library/Application Support/stream-buffer/settings.json`. The saved video is in `~/Library/Caches/stream-buffer`, and the app deletes it when you quit. To keep both in another folder, set `STREAM_BUFFER_HOME` to that folder.
+The settings are in `~/Library/Application Support/stream-buffer/settings.json`. The saved video is in `~/Library/Caches/stream-buffer`. To keep both in another folder, set `STREAM_BUFFER_HOME` to that folder.
+
+The app deletes the saved video when you quit, close the window, press Control-C, or close the terminal. After a force quit or a crash, the video stays until you next open the app, which then deletes it.
 
 ## Know the limits
 
@@ -64,6 +81,7 @@ The settings are in `~/Library/Application Support/stream-buffer/settings.json`.
 | `app.blood` | The state and rules of the app, without a window, player, or network |
 | `timeline.blood` | The saved part of a stream, and what to download or delete next |
 | `hls.blood` | The playlist parser |
+| `storage.blood` | The folder for the saved video, and its removal |
 | `engine.blood` | The background tasks that follow a playlist and download it |
 | `view.blood` | The screens |
 | `settings.blood` | The settings and where they are stored |
