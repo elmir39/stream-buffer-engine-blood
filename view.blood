@@ -369,17 +369,17 @@ fn settings(a: sbe.App, mut v: ui.View<sbe.Msg>) {
         v.on_click(.Open { menu: .None })
         v.decorative()
         v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 22.0, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), radius: 14.0, pad: ui.Insets.all(24.0) }) }) { mut v =>
-                v.key(.Escape, ui.Mods {}, .Open { menu: .None })
+            v.col("panel", ui.Box { w: .Fixed { pt: 620.0 }, h: .Hug, gap: 22.0, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), radius: 14.0, pad: ui.Insets.all(24.0) }) }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .Discard)
                 v.text("title", "Settings", v.style(type_style(20.0, ui.FACE_SEMIBOLD, TEXT)))
-                setting(mut v, "keep", "Longest video to save", "Older video is deleted once there's more than this. An hour of 1080p takes about 4 GB.") { mut v =>
-                    options(mut v, sbe.KEEP_LABELS, sbe.KEEP_CHOICES, s.keep_minutes) { n => sbe.Msg.Keep { minutes: n } }
+                setting(mut v, "keep", "Longest video to save", draft_hint(a.keep_draft, sbe.MAX_KEEP, "minutes") ?? "Older video is deleted once there's more than this. An hour of 1080p takes about 4 GB.") { mut v =>
+                    options(mut v, sbe.KEEP_LABELS, sbe.KEEP_CHOICES, s.keep_minutes, .Some(OwnField { own: .Keep, draft: a.keep_draft.clone(), unit: "min" })) { n => sbe.Msg.Keep { minutes: n } }
                 }
                 setting(mut v, "quality", "Highest quality", "A change applies to newly saved video, a few seconds later.") { mut v =>
-                    options(mut v, sbe.HEIGHT_LABELS, sbe.HEIGHT_CHOICES, s.max_height) { n => sbe.Msg.Height { height: n } }
+                    options(mut v, sbe.HEIGHT_LABELS, sbe.HEIGHT_CHOICES, s.max_height, .None) { n => sbe.Msg.Height { height: n } }
                 }
-                setting(mut v, "skip", "Skip step", "How far the arrow keys and skip buttons jump.") { mut v =>
-                    options(mut v, sbe.SKIP_LABELS, sbe.SKIP_CHOICES, s.skip_seconds) { n => sbe.Msg.SkipStep { seconds: n } }
+                setting(mut v, "skip", "Skip step", draft_hint(a.skip_draft, sbe.MAX_SKIP, "seconds") ?? "How far the arrow keys and skip buttons jump.") { mut v =>
+                    options(mut v, sbe.SKIP_LABELS, sbe.SKIP_CHOICES, s.skip_seconds, .Some(OwnField { own: .Skip, draft: a.skip_draft.clone(), unit: "s" })) { n => sbe.Msg.SkipStep { seconds: n } }
                 }
                 v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                     v.text("note", "Changes are saved right away. Video is deleted when you quit.", v.style(type_style(13.0, ui.FACE_REGULAR, QUIET)))
@@ -400,11 +400,35 @@ fn setting(mut v: ui.View<sbe.Msg>, key: str, title: str, about: str, body: |mut
     }
 }
 
+/// A field at the end of a row of choices, for a number that isn't among them.
+struct OwnField { own: sbe.Own, draft: Option<str>, unit: str }
+
+/// What a number being typed will do, or why it can't be used.
+pub fn draft_hint(draft: Option<str>, max: u64, unit: str) -> Option<str> {
+    let .Some(text) = draft else { return .None }
+    if sbe.own_number(text, max) is .Some(n) { .Some("Press Return to use $n ${if n == 1 { unit[0..unit.len() - 1] } else { unit }}, or Escape to cancel.") } else { .Some("Type a number from 1 to $max.") }
+}
+
+fn own_field(f: OwnField, current: u64, is_choice: bool, mut v: ui.View<sbe.Msg>) {
+    let on = !is_choice && f.draft is .None
+    let value = f.draft.clone() ?? if is_choice { "" } else { "$current" }
+    let st = v.style(ui.Style {
+        bg: .Some(ink(BG)), border_w: 1.0, border: .Some(ink(if on || f.draft is .Some(_) { ACCENT } else { LINE })), hover_border: .Some(ink(if on { ACCENT } else { 0x55595e })), radius: 7.0
+        pad: ui.Insets.xy(8.0, 7.0), color: .Some(ink(if value.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(ACCENT))
+    })
+    let own = f.own
+    v.field("own", "Other", value, ui.FieldSpec { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 32.0 }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: st }) { move text => sbe.Msg.Type { own, text } }
+    v.on_key(.Enter, ui.Mods {}, .Apply)
+    v.text("unit", f.unit, v.style(type_style(13.0, ui.FACE_REGULAR, QUIET)))
+}
+
 /// A row of choices, one of them on.
-fn options(mut v: ui.View<sbe.Msg>, labels: [str], values: [u64], current: u64, pick: |u64| -> sbe.Msg) {
-    v.row("options", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+fn options(mut v: ui.View<sbe.Msg>, labels: [str], values: [u64], current: u64, own: Option<OwnField>, pick: |u64| -> sbe.Msg) {
+    v.row("options", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let is_choice = false
         for i in 0..labels.len() {
             let on = values[i] == current
+            if on { is_choice = true }
             let st = v.style(ui.Style {
                 radius: 7.0, pad: ui.Insets.xy(4.0, 8.0), bg: .Some(if on { ink(ACCENT) } else { white(0.08) })
                 hover_bg: .Some(if on { ink(ACCENT) } else { white(0.15) }), pressed_bg: .Some(if on { ink(ACCENT) } else { white(0.2) })
@@ -413,6 +437,7 @@ fn options(mut v: ui.View<sbe.Msg>, labels: [str], values: [u64], current: u64, 
             v.button_box("o${values[i]}", labels[i], .Fill, .Fixed { pt: 32.0 }, st, pick(values[i]))
             if on { v.describe(ui.SELECTED, "") }
         }
+        if own is .Some(f) { own_field(f, current, is_choice, mut v) }
     }
 }
 

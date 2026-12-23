@@ -225,3 +225,31 @@ test "mute remembers the volume" {
     a.handle(Timeline {}, .Louder { up: true })
     assert a.volume() == 5
 }
+
+test "a typed limit counts only once it is applied" {
+    let r = rig()
+    r.app.handle(r.line, .Open { menu: .Settings })
+    for text in ["4", "45", "45x"] {
+        r.app.handle(r.line, .Type { own: .Keep, text: text.clone() })
+        assert r.app.settings.keep_minutes == 60
+    }
+    r.app.handle(r.line, .Apply)
+    assert r.app.settings.keep_minutes == 45 && r.app.keep_draft is .None && r.app.menu is .Settings
+    r.app.handle(r.line, .Type { own: .Skip, text: "7" })
+    r.app.handle(r.line, .Open { menu: .None })
+    assert r.app.settings.skip_seconds == 7 && r.app.menu is .None
+}
+
+test "a typed number can be cancelled, and one out of range is refused" {
+    let r = rig()
+    r.app.handle(r.line, .Open { menu: .Settings })
+    r.app.handle(r.line, .Type { own: .Keep, text: "4" })
+    r.app.handle(r.line, .Discard)
+    assert r.app.settings.keep_minutes == 60 && r.app.keep_draft is .None && r.app.menu is .None
+    r.app.handle(r.line, .Open { menu: .Settings })
+    for text in ["", "0", "601", "99999999999999999999999"] {
+        r.app.handle(r.line, .Type { own: .Skip, text: text.clone() })
+        r.app.handle(r.line, .Apply)
+        assert r.app.settings.skip_seconds == 10 && r.app.skip_draft == .Some(text.clone())
+    }
+}

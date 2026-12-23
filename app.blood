@@ -37,6 +37,10 @@ pub enum Act {
 @derive(Copy, Eq, Show)
 pub enum Menu { None, Settings, Quality }
 
+/// The settings that take a number of the viewer's own.
+@derive(Copy, Eq, Show)
+pub enum Own { Keep, Skip }
+
 @derive(Eq, Show)
 pub enum Msg {
     Link { text: str }
@@ -58,6 +62,11 @@ pub enum Msg {
     Keep { minutes: u64 }
     Height { height: u64 }
     SkipStep { seconds: u64 }
+    /// Typing a number of one's own. It counts only once it is applied: on the way to 45 the field
+    /// says 4, and a limit of 4 minutes would delete video.
+    Type { own: Own, text: str }
+    Apply
+    Discard
     Moved
     Dismiss
 }
@@ -82,6 +91,9 @@ pub struct App {
     field: str = ""
     home: bool = true
     menu: Menu = .None
+    /// What is typed but not applied yet.
+    keep_draft: Option<str> = .None
+    skip_draft: Option<str> = .None
     stage: Stage = .Idle
     link: str = ""
     title: str = ""
@@ -232,14 +244,35 @@ pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
             if !a.muted && a.settings.volume == 0 { a.settings.volume = 50; a.acts.push(.Save) }
             a.acts.push(.Volume)
         }
-        .Open { menu } => a.menu = if a.menu == menu { .None } else { menu }
-        .Keep { minutes } => { a.settings.keep_minutes = minutes; a.acts.push(.Save) }
+        .Open { menu } => { a.apply_drafts(); a.menu = if a.menu == menu { .None } else { menu }; a.drop_drafts() }
+        .Keep { minutes } => { a.keep_draft = .None; a.settings.keep_minutes = minutes; a.acts.push(.Save) }
         .Height { height } => { a.settings.max_height = height; a.menu = if a.menu is .Quality { .None } else { a.menu }; a.acts.push(.Save) }
-        .SkipStep { seconds } => { a.settings.skip_seconds = seconds; a.acts.push(.Save) }
+        .SkipStep { seconds } => { a.skip_draft = .None; a.settings.skip_seconds = seconds; a.acts.push(.Save) }
+        .Type { own, text } => {
+            let digits = ""
+            for i in 0..text.len() { if text.byte(i) >= 48 && text.byte(i) <= 57 { digits = "$digits${text[i..i + 1]}" } }
+            match own { .Keep => a.keep_draft = .Some(digits), .Skip => a.skip_draft = .Some(digits) }
+        }
+        .Apply => a.apply_drafts()
+        .Discard => { a.menu = .None; a.drop_drafts() }
         .Moved | .Fullscreen => ()
         .Dismiss => a.notice = .None
     }
 }
+
+/// The number typed, if it is one this setting can have.
+pub fn own_number(text: str, max: u64) -> Option<u64> {
+    let n = std.num.parse_u64(text) ?? 0
+    if n >= 1 && n <= max { .Some(n) } else { .None }
+}
+
+/// Puts typed numbers into effect. One that can't be used stays in its field with a hint.
+fn App.apply_drafts(mut a: App) {
+    if a.keep_draft is .Some(text) && own_number(text, MAX_KEEP) is .Some(n) { a.settings.keep_minutes = n; a.keep_draft = .None; a.acts.push(.Save) }
+    if a.skip_draft is .Some(text) && own_number(text, MAX_SKIP) is .Some(n) { a.settings.skip_seconds = n; a.skip_draft = .None; a.acts.push(.Save) }
+}
+
+fn App.drop_drafts(mut a: App) { a.keep_draft = .None; a.skip_draft = .None }
 
 fn App.set_volume(mut a: App, percent: u64) {
     a.settings.volume = percent

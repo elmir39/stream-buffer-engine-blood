@@ -20,12 +20,16 @@ pub const HEIGHT_CHOICES: [u64; 5] = [0, 1080, 720, 480, 360]
 pub const HEIGHT_LABELS: [str; 5] = ["Best", "1080p", "720p", "480p", "360p"]
 pub const SKIP_CHOICES: [u64; 4] = [5, 10, 15, 30]
 pub const SKIP_LABELS: [str; 4] = ["5 s", "10 s", "15 s", "30 s"]
+/// The most the viewer can type in for each. A week of video, and ten minutes.
+pub const MAX_KEEP: u64 = 10080
+pub const MAX_SKIP: u64 = 600
 const MAX_RECENT: u64 = 5
 
 /// Brings hand-edited values back into range.
 fn Settings.checked(move s: Settings) -> Settings {
     s.volume = std.num.min(s.volume, 100)
-    s.skip_seconds = std.num.min(std.num.max(s.skip_seconds, 1), 600)
+    s.keep_minutes = std.num.min(s.keep_minutes, MAX_KEEP)
+    s.skip_seconds = std.num.min(std.num.max(s.skip_seconds, 1), MAX_SKIP)
     s.recent.truncate(MAX_RECENT)
     move s
 }
