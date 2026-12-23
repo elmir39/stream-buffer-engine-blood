@@ -5,7 +5,7 @@
 The app runs without a window or sound, but it is the real program: real downloads, real VLC,
 real clicks on the real screen. Takes about 40 seconds.
 """
-import json, os, re, subprocess, sys, tempfile, threading, time
+import json, os, re, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import live_server
 
@@ -71,6 +71,14 @@ def keys(s):
     assert not s[11]["home"] and near(s[11]["pos"], s[8]["pos"], 1.2), "coming back lost the place"
 
 
+def own(s):
+    assert s[8]["first"] == 0 and s[8]["saved"] >= s[5]["saved"], "a number still being typed deleted video"
+    assert near(s[9]["pos"] - s[10]["pos"], 7 - 1, 2.1), "the typed step wasn't used"
+
+
+# What settings.json should hold afterwards: the limit in minutes and the skip step in seconds.
+SAVED = {"keys": (30, 5), "own": (45, 7)}
+
 SCENARIOS = {
     "pause": (pause, "live", {}, OPEN + """
         5.1 shot play.png\n8 say\n8.1 key space\n9 say\n9.1 shot paused.png\n18 say\n18.1 key space
@@ -94,6 +102,10 @@ SCENARIOS = {
         4 say\n4.1 click root/video\n5 say\n5.1 click root/video\n6 say\n6.1 click root/top/settings\n6.5 shot settings.png
         6.6 click root/settings/middle/panel/keep/options/o30\n6.7 click root/settings/middle/panel/skip/options/o5\n6.8 shot settings2.png\n6.9 key escape
         7 key m\n7.1 key up\n7.2 key escape\n7.3 click root/top/back\n8 say\n10 say\n10.1 click root/home/card/current/return\n11 say\n11.1 quit"""),
+    "own": (own, "live", {}, OPEN + """
+        5 say\n5.02 wake\n5.1 click root/top/settings\n5.2 click PANEL/keep/options/own\n5.3 type 4\n5.5 shot typing.png\n5.6 type 5\n5.7 key enter\n5.9 shot applied.png
+        6 click PANEL/keep/options/own\n6.1 type 9\n6.2 key escape\n6.4 shot cancelled.png\n6.5 click root/top/settings\n6.6 click PANEL/skip/options/own\n6.7 type 700\n6.9 shot refused_number.png
+        7 key escape\n7.1 click root/top/settings\n7.2 click PANEL/skip/options/own\n7.3 type 7\n7.4 click PANEL/foot/done\n8 say\n9 say\n9.05 key left\n10 say\n10.1 quit"""),
 }
 
 
@@ -113,7 +125,7 @@ def parse(text):
 def run(name, port, shots, results):
     check, path, settings, script = SCENARIOS[name]
     url, second = (f"http://127.0.0.1:{port}/{p}.m3u8" for p in (path, "live"))
-    script = script.replace("{url}", url).replace("{second}", second).replace("BAR", BAR).replace("WATCH", WATCH)
+    script = script.replace("{url}", url).replace("{second}", second).replace("BAR", BAR).replace("PANEL", "root/settings/middle/panel").replace("WATCH", WATCH)
     script = re.sub(r"shot (\S+)", lambda m: f"shot {shots}/{m[1]}", script)
     with tempfile.TemporaryDirectory() as home:
         json.dump({"volume": 0, **settings}, open(f"{home}/settings.json", "w"))
@@ -126,12 +138,52 @@ def run(name, port, shots, results):
             assert r.returncode == 0 and not fails, f"exit {r.returncode} {fails} {r.stderr[-800:]}"
             assert os.listdir(f"{home}/videos") == [], "video was left behind"
             check(said)
-            if name == "keys":
+            if name in SAVED:
                 kept = json.load(open(f"{home}/settings.json"))
-                assert (kept["keep_minutes"], kept["skip_seconds"]) == (30, 5), f"settings weren't saved: {kept}"
+                assert (kept["keep_minutes"], kept["skip_seconds"]) == SAVED[name], f"settings weren't saved: {kept}"
             results[name] = "ok"
         except (AssertionError, KeyError, subprocess.TimeoutExpired) as e:
             results[name] = f"FAILED {e!r}\n" + "\n".join(f"    {k}: {v}" for k, v in (said if "said" in locals() else {}).items())
+
+
+def files(home): return [f for _, _, names in os.walk(f"{home}/videos") for f in names]
+
+
+def exits(how, port, _, results):
+    """Ends the app while it is saving, and checks that the video is gone."""
+    name = f"exit by {how.name}"
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "STREAM_BUFFER_HOME": home}
+        def start(script):
+            open(f"{home}/script", "w").write(script)
+            return subprocess.Popen([APP, "--script", f"{home}/script"], env=env, stderr=subprocess.DEVNULL)
+        app = start(OPEN.replace("{url}", f"http://127.0.0.1:{port}/live.m3u8") + "60 quit")
+        time.sleep(5)
+        try:
+            assert len(files(home)) > 3, "nothing was saved"
+            app.send_signal(how)
+            app.wait(10)
+            if how == signal.SIGKILL:
+                # Another program may have the old process number by the next start. This one stands in for it.
+                for f in os.listdir(f"{home}/videos"):
+                    os.rename(f"{home}/videos/{f}", f"{home}/videos/{f.replace(str(app.pid), str(os.getpid()))}")
+                assert start("1 quit").wait(10) == 0
+            assert os.listdir(f"{home}/videos") == [], f"left behind: {os.listdir(home + '/videos')}"
+            results[name] = "ok"
+        except (AssertionError, subprocess.TimeoutExpired) as e:
+            app.kill()
+            results[name] = f"FAILED {e!r}"
+
+
+def burst(part, port, _, results):
+    """Quits at many moments while files are landing on disk as fast as they can."""
+    left = []
+    for i in range(10):
+        with tempfile.TemporaryDirectory() as home:
+            open(f"{home}/script", "w").write(OPEN.replace("{url}", f"http://127.0.0.1:{port}/video.m3u8") + f"{0.85 + 0.01 * (4 * i + part):.2f} quit")
+            subprocess.run([APP, "--script", f"{home}/script"], env={**os.environ, "STREAM_BUFFER_HOME": home}, stderr=subprocess.DEVNULL, timeout=20)
+            left += os.listdir(f"{home}/videos")
+    results[f"quitting mid-download {part + 1}"] = f"FAILED left behind: {left}" if left else "ok"
 
 
 if __name__ == "__main__":
@@ -142,10 +194,12 @@ if __name__ == "__main__":
         os.makedirs(media, exist_ok=True)
         live_server.make(media)
     results, jobs = {}, []
-    for name in sys.argv[2:] or SCENARIOS:
-        port = live_server.serve(media).server_address[1]
-        jobs.append(threading.Thread(target=run, args=(name, port, shots, results)))
-        jobs[-1].start()
+    ways_out = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL]
+    for name in sys.argv[2:] or [*SCENARIOS, "exits"]:
+        for test, what in [(exits, how) for how in ways_out] + [(burst, part) for part in range(4)] if name == "exits" else [(run, name)]:
+            port = live_server.serve(media).server_address[1]
+            jobs.append(threading.Thread(target=test, args=(what, port, shots, results)))
+            jobs[-1].start()
     [j.join() for j in jobs]
     for name, r in results.items(): print(f"{name}: {r}")
     print("screenshots in", shots)

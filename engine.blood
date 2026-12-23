@@ -25,6 +25,9 @@ pub struct Hub {
     focus: u64 = 0
     keep: f64 = 3600.0
     max_height: u64 = 0
+    /// Files being written now. Once `closing` is set, no new write starts.
+    writing: u64 = 0
+    closing: bool = false
 }
 
 /// The stream behind a link.
@@ -186,7 +189,7 @@ pub fn follow_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.
         })
         if job is .Some(j) {
             let root = std.sync.Shared.with_mutex(hub, |mut h| h.root.clone())
-            std.sys.Fs.remove_tree("$root/${j.gen - 1}") catch { std.sys.IoError { .. } => () }
+            for old in 1..j.gen { sbe.storage.discard("$root/$old") }
             provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: is_local(j.link) }) } {
                 follow(hub, j)
             }
@@ -320,7 +323,10 @@ fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool ne
             .Err(_) => ()
             .Ok(r) => {
                 size = r.body.len()
-                save(job, move r.body) catch { std.sys.IoError { .. } => { size = 0; full = true } }
+                if start_write(hub, gen) {
+                    save(job, move r.body) catch { std.sys.IoError { .. } => { size = 0; full = true } }
+                    std.sync.Shared.with_mutex(hub, |mut h| { h.writing -= 1 })
+                } else { size = 0 }
             }
         }
         let kept = false
@@ -335,20 +341,26 @@ fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool ne
     }
 }
 
-/// Writes under a temporary name first, so the player never sees half a file.
-fn save(job: Fetch, move body: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent(job.path) ?? ".")?
-    std.sys.Fs.write("${job.path}.part", body)?
-    std.sys.Fs.rename("${job.path}.part", job.path)?
+fn start_write(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool {
+    std.sync.Shared.with_mutex(hub, |mut h| {
+        if h.closing || h.gen != gen { return false }
+        h.writing += 1
+        true
+    })
 }
 
-/// Deletes video left behind by copies of the app that are no longer running.
-pub fn sweep(videos: str) needs { std.sys.Fs, std.sys.Process } {
-    let entries = std.sys.Fs.list(videos) catch { std.sys.IoError { .. } => return }
-    for e in entries {
-        let pid = std.num.parse_u64(e.name) ?? 0
-        if pid == 0 { continue }
-        let running = try { std.sys.Process.kill(pid, 0)?; true } catch { e => e.code != std.os.ESRCH }
-        if !running { std.sys.Fs.remove_tree("$videos/${e.name}") catch { std.sys.IoError { .. } => () } }
+/// Stops saving and waits for the files being written, so that nothing appears in the folder after it
+/// is deleted. A disk that doesn't answer isn't waited for longer than two seconds.
+pub fn stop_saving(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.tasks.Tasks } {
+    for _ in 0..400 {
+        if std.sync.Shared.with_mutex(hub, |mut h| { h.closing = true; h.writing }) == 0 { return }
+        if !nap(5) { return }
     }
+}
+
+/// Writes under a temporary name first, so the player never sees half a file. It doesn't create the
+/// folder: a missing one means the app is quitting or moved on to another link.
+fn save(job: Fetch, move body: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${job.path}.part", body)?
+    std.sys.Fs.rename("${job.path}.part", job.path)?
 }

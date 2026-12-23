@@ -1,0 +1,24 @@
+namespace sbe.storage
+
+test "only runs that are over are cleared up" {
+    provide { std.sys.Host } {
+        let dir = std.testing.TempDir.with_prefix("sbe")?
+        defer dir.close_quiet()
+        let videos = dir.path().clone()
+        for name in ["11", "12", "13"] {
+            std.sys.Fs.make_dir_all("$videos/$name/1")?
+            std.sys.Fs.write("$videos/$name/1/1.ts", b"video")?
+        }
+        std.sys.Fs.write("$videos/12.lock", b"")?
+        std.sys.Fs.write("$videos/notes.txt", b"mine")?
+        let lock = claim(videos, "11")
+        sweep(videos)
+        let kept = std.sys.Fs.exists("$videos/11/1/1.ts") ?? false
+        if move lock is .Some(fd) { std.sys.close_quiet(move fd) }
+        assert kept
+        for name in ["12", "12.lock", "13"] { assert !std.sys.Fs.exists("$videos/$name")? }
+        assert std.sys.Fs.exists("$videos/notes.txt")?
+        sweep(videos)
+        assert std.sys.Fs.list(videos)?.len() == 1
+    }
+}

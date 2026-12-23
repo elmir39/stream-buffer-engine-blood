@@ -21,8 +21,11 @@ pub fn main() -> u8 {
 /// Runs the app until its window closes or `script` ends it. A normal run has an empty script.
 pub fn run(mode: ui.SurfaceMode, move script: sbe.drive.Script) -> u8 needs { ui.WindowHost, sbe.player.Vlc, std.sys.Host, std.tasks.Tasks } {
     let places = places()
-    sbe.engine.sweep(places.videos)
-    let root = "${places.videos}/${std.sys.Process.pid()}"
+    let signals = watch_signals()
+    sbe.storage.sweep(places.videos)
+    let name = "${std.sys.Process.pid()}"
+    let lock = sbe.storage.claim(places.videos, name)
+    let root = "${places.videos}/$name"
     let settings = load_settings(places.settings)
     let hub = std.sync.Shared.new_mutex<sbe.engine.Hub>(sbe.engine.Hub { root: root.clone(), yt_dlp: sbe.engine.find_yt_dlp(), keep: settings.keep_seconds(), max_height: settings.max_height })
     let code: u8 = 0
@@ -33,15 +36,29 @@ pub fn run(mode: ui.SurfaceMode, move script: sbe.drive.Script) -> u8 needs { ui
         let d1 = fork { downloader(hub.share()) }
         let d2 = fork { downloader(hub.share()) }
         let d3 = fork { downloader(hub.share()) }
-        code = show(mode, places.settings, move settings, hub, move script)
+        code = show(mode, places.settings, move settings, hub, move script, signals)
         sbe.player.Vlc.close()
-        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => () }
+        sbe.engine.stop_saving(hub)
+        sbe.storage.clear(places.videos, name)
         // Downloads can take seconds to notice a cancel, and nothing is left to save.
         std.sys.Process.exit(code)
         f1.cancel(); f2.cancel(); d1.cancel(); d2.cancel(); d3.cancel()
     }
     std.sync.Shared.release_mutex(move hub)
+    if move lock is .Some(fd) { std.sys.close_quiet(move fd) }
+    if move signals is .Some(w) { w.close() catch { std.sys.IoError { .. } => () } }
     code
+}
+
+/// Control-C, a closed terminal and `kill` would end the app on the spot and leave its video behind.
+fn watch_signals() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    try { .Some(std.sys.Signals.open([.Int, .Term, .Hup])?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn told_to_stop(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    let .Some(w) = signals else { return false }
+    let got = std.sys.Signals.try_recv(w) catch { std.sys.IoError { .. } => .None }
+    got is .Some(_)
 }
 
 priv fn follower(move hub: std.sync.Shared<std.sync.Mutex<sbe.engine.Hub>>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
@@ -60,6 +77,7 @@ priv fn show(
     move settings: Settings,
     hub: view std.sync.Shared<std.sync.Mutex<sbe.engine.Hub>>,
     move script: sbe.drive.Script,
+    signals: Option<std.sys.SignalWatcher>,
 ) -> u8 needs { ui.WindowHost, sbe.player.Vlc, std.sys.Host } {
     let sh = ui.Window.open(WIDTH, HEIGHT, "Stream Buffer", ui.tokens.Theme.Dark, mode)
     if !sh.is_open() { return 2 }
@@ -92,7 +110,13 @@ priv fn show(
         let go_on = std.sync.Shared.with_mutex(hub, |mut h| {
             let on = script.play(mut app, mut scene, mut sh, h.line, now_ms)
             // A new link has to replace the timeline before anything reads it.
-            for act in app.acts { if act is .Load { link } { h.load(link) } }
+            for act in app.acts {
+                if act is .Load { link } {
+                    h.load(link)
+                    // Only this loop creates folders, so none can appear after it has ended.
+                    std.sys.Fs.make_dir_all(h.folder()) catch { std.sys.IoError { .. } => () }
+                }
+            }
             read_hub(mut app, h)
             app.tick(h.line, report, now_ms)
             h.focus = app.focus(h.line)
@@ -131,7 +155,7 @@ priv fn show(
         let open = sh.poll_inputs_with(if report.state is .Playing { 4 } else { 16 }, mut into, mut scene, mut app, text, sbe.view.draw) { mut a, move msg, move cmds =>
             std.sync.Shared.with_mutex(hub, |mut h| respond(mut a, h.line, move msg, move cmds))
         }
-        if !open || !go_on { break }
+        if !open || !go_on || told_to_stop(signals) { break }
     }
     if script.failed { return 1 }
     if !saved { save_settings(settings_path, app.settings) catch { std.sys.IoError { .. } => () } }
