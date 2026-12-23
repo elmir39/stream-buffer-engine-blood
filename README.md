@@ -116,3 +116,7 @@ python3 tests/trouble.py
 ```
 
 Each set takes about a minute. To run the second set against another build, set `APP` to its path.
+
+## License
+
+[MIT](LICENSE)
