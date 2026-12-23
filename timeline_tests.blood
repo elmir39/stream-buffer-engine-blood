@@ -12,19 +12,19 @@ priv fn ready(mut t: Timeline) {
 
 test "overlapping playlists add each segment once" {
     let t = Timeline {}
-    assert t.merge(live(100, 3)) == 3
-    assert t.merge(live(101, 3)) == 1
-    assert t.merge(live(101, 3)) == 0
+    assert t.merge(live(100, 3), 0) == 3
+    assert t.merge(live(101, 3), 0) == 1
+    assert t.merge(live(101, 3), 0) == 0
     assert t.entries.len() == 4 && t.end == 8.0
 }
 
 test "a position keeps pointing at the same video while the stream moves on" {
     let t = Timeline {}
-    let _ = t.merge(live(100, 5))
+    let _ = t.merge(live(100, 5), 0)
     let ix = t.at(5.0) ?? 99
     let watching = t.entries[ix].uri.clone()
     for i in 1..20u64 {
-        let _ = t.merge(live(100 + i, 5))
+        let _ = t.merge(live(100 + i, 5), 0)
         let _ = t.evict(44.0, 0)
     }
     assert t.first() > 0.0
@@ -34,16 +34,44 @@ test "a position keeps pointing at the same video while the stream moves on" {
 
 test "the limit drops the oldest video only" {
     let t = Timeline {}
-    let _ = t.merge(live(0, 10))
+    let _ = t.merge(live(0, 10), 0)
     assert t.evict(12.0, 0) == [1u64, 2, 3, 4]
     assert t.first() == 8.0 && t.end == 20.0
     assert t.evict(12.0, 0).is_empty()
 }
 
+test "time when nothing was saved doesn't count towards the limit" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 10), 0)
+    let _ = t.merge(live(460, 6), 0)
+    assert t.end > 900.0
+    assert t.evict(600.0, 1).is_empty()
+}
+
+test "a hole is as long as the missing segments usually are" {
+    let t = Timeline {}
+    let p = live(0, 3)
+    p.target = 6.0
+    let _ = t.merge(p, 0)
+    p = live(5, 2)
+    p.target = 6.0
+    let _ = t.merge(p, 0)
+    assert t.entries[3].start == 10.0
+}
+
+test "skipping back crosses a hole" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 3), 0)
+    let _ = t.merge(live(20, 3), 0)
+    assert t.aim(40.0, 30.0) == .Some(2)
+    t.entries[2].slot = .Lost
+    assert t.aim(40.0, 30.0) == .Some(1)
+}
+
 test "missed segments leave a hole in time and restart the clock" {
     let t = Timeline {}
-    let _ = t.merge(live(0, 3))
-    let _ = t.merge(live(5, 2))
+    let _ = t.merge(live(0, 3), 0)
+    let _ = t.merge(live(5, 2), 0)
     assert t.entries[3].start == 10.0 && t.entries[3].cut
     ready(mut t)
     assert t.feed(0) == Feed { until: 4, end: 6.0, closed: true }
@@ -53,69 +81,164 @@ test "missed segments leave a hole in time and restart the clock" {
 
 test "a restarted stream continues on the same timeline" {
     let t = Timeline {}
-    let _ = t.merge(live(1000, 3))
-    assert t.merge(live(1, 2)) == 2
+    let _ = t.merge(live(1000, 3), 0)
+    assert t.merge(live(1, 2), 0) == 2
     assert t.entries[3].start == 6.0 && t.entries[3].cut
+}
+
+test "a restart is noticed even when the numbers drop only a little" {
+    let t = Timeline {}
+    let _ = t.merge(live(10, 6), 0)
+    assert t.merge(live(0, 2), 1000) == 0
+    assert t.merge(live(0, 2), 2000) == 0
+    assert t.merge(live(0, 3), 3000) == 3
+    assert t.entries[6].start == 12.0 && t.entries[6].cut
+}
+
+test "a playlist that stays old is not a restart" {
+    let t = Timeline {}
+    let _ = t.merge(live(10, 6), 0)
+    for i in 0..20u64 { assert t.merge(live(2, 6), i * 1000) == 0 }
+}
+
+test "another quality can number its segments differently" {
+    for first in [5000u64, 90] {
+        let t = Timeline {}
+        let _ = t.merge(live(100, 6), 10_000)
+        t.switch()
+        assert t.merge(live(first, 6), 11_900) == 1
+        assert t.entries[6].start == 12.0 && t.entries[6].uri == "s${first + 5}" && t.entries[6].cut
+        assert t.merge(live(first + 1, 6), 14_000) == 1 && t.end == 16.0
+    }
+}
+
+test "a change of quality right after a new segment repeats nothing" {
+    let t = Timeline {}
+    let _ = t.merge(live(100, 6), 10_000)
+    t.switch()
+    assert t.merge(live(5000, 6), 10_500) == 0
+    assert t.merge(live(5001, 6), 12_000) == 1
+    assert t.entries[6].cut && t.end == 14.0
 }
 
 test "a slightly old playlist is not mistaken for a restart" {
     let t = Timeline {}
-    let _ = t.merge(live(100, 5))
-    assert t.merge(live(98, 5)) == 0
+    let _ = t.merge(live(100, 5), 0)
+    assert t.merge(live(98, 5), 0) == 0
 }
 
 test "skipping forward always moves forward, and never past live" {
     let t = Timeline {}
     let p = live(0, 6)
     for s in mut p.segments { s.duration = 10.0 }
-    let _ = t.merge(p)
+    let _ = t.merge(p, 0)
     assert t.aim(3.0, 8.0) == .Some(1)
     assert t.aim(3.0, 500.0) == .Some(3)
+    assert t.aim(35.0, 45.0) is .None && t.aim(58.0, 68.0) is .None
     assert t.aim(25.0, 15.0) == .Some(1)
     assert t.aim(25.0, -40.0) == .Some(0)
 }
 
 test "what the viewer needs next is downloaded first" {
     let t = Timeline {}
-    let _ = t.merge(live(0, 5))
-    assert t.take_wanted(3) == .Some(2)
-    assert t.take_wanted(3) == .Some(3)
-    assert t.take_wanted(3) == .Some(4)
-    assert t.take_wanted(3) == .Some(1)
-    assert t.take_wanted(3) == .Some(0)
-    assert t.take_wanted(3) == .None
+    let _ = t.merge(live(0, 5), 0)
+    assert t.take_wanted(3, 3600.0, 0) == .Some(2)
+    assert t.take_wanted(3, 3600.0, 0) == .Some(3)
+    assert t.take_wanted(3, 3600.0, 0) == .Some(4)
+    assert t.take_wanted(3, 3600.0, 0) == .Some(1)
+    assert t.take_wanted(3, 3600.0, 0) == .Some(0)
+    assert t.take_wanted(3, 3600.0, 0) == .None
 }
 
-test "a segment is retried, then given up so playback can pass it" {
+test "a failed segment is tried again a little later, not at once" {
     let t = Timeline {}
-    let _ = t.merge(live(0, 3))
+    let _ = t.merge(live(0, 1), 0)
+    assert t.take_wanted(1, 3600.0, 100) == .Some(0)
+    t.failed(1, 100)
+    assert t.take_wanted(1, 3600.0, 200) is .None
+    assert t.take_wanted(1, 3600.0, 100 + RETRY_MS) == .Some(0)
+}
+
+test "no video is given up while nothing can be downloaded" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 3), 0)
+    for i in 1..100u64 { t.failed(2, i * RETRY_MS) }
+    assert t.entries[1].slot is .Wanted
+}
+
+test "a download that finishes late doesn't turn an outage into lost video" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 9), 0)
+    for id in 4..9u64 { t.failed(id, 1000) }
+    assert t.loaded(3, 5, 1500)
+    for i in 2..60u64 { for id in 4..9u64 { t.failed(id, i * RETRY_MS) } }
+    for id in 4..9u64 { assert t.entries[id - 1].slot is .Wanted }
+}
+
+test "a segment that fails while others get through is given up, so playback can pass it" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 9), 0)
     ready(mut t)
-    t.entries[1].slot = .Loading
+    t.failed(2, 1000)
     assert t.feed(0) == Feed { until: 2, end: 2.0, closed: false }
-    for _ in 1..MAX_TRIES { assert !t.failed(2) }
-    assert t.failed(2)
+    for i in 0..4u64 {
+        assert t.entries[1].slot is .Wanted
+        assert t.loaded(3 + i, 5, 1500 + i * RETRY_MS)
+        t.failed(2, 2000 + i * RETRY_MS)
+    }
     assert t.feed(0) == Feed { until: 2, end: 2.0, closed: true }
-    assert t.feed(2).until == 4
+    assert t.feed(2).until == 10
+}
+
+test "the one segment missing from a recording is given up in the end" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 3), 0)
+    t.failed(2, 1000)
+    assert t.loaded(1, 5, 1500) && t.loaded(3, 5, 1500)
+    let n: u64 = 0
+    while t.entries[1].slot is .Wanted { n += 1; t.failed(2, 1000 + n * RETRY_MS) }
+    assert n > 10 && n < 25
+}
+
+test "a segment the server no longer lists is given up in the end" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 3), 0)
+    let _ = t.merge(live(3, 3), 6000)
+    for i in 0..4u64 { t.failed(1, 7000 + i * RETRY_MS); t.failed(5, 7000 + i * RETRY_MS) }
+    assert t.entries[0].slot is .Lost && t.entries[4].slot is .Wanted
 }
 
 test "a download that finishes after its segment was dropped is reported" {
     let t = Timeline {}
-    let _ = t.merge(live(0, 10))
+    let _ = t.merge(live(0, 10), 0)
     let _ = t.evict(10.0, 0)
-    assert !t.loaded(1, 5)
-    assert t.loaded(9, 5) && t.bytes() == 5 && t.saved() == 2.0
+    assert !t.loaded(1, 5, 0)
+    assert t.loaded(9, 5, 0) && t.bytes() == 5 && t.saved() == 2.0
 }
 
 test "a recording is kept whole and fetched near the viewer" {
     let t = Timeline {}
     let p = live(0, 200)
     p.ended = true
-    let _ = t.merge(p)
+    let _ = t.merge(p, 0)
     assert t.live_index() == .Some(0)
     assert t.evict(60.0, 1).is_empty() && t.entries.len() == 200
     let n: u64 = 0
-    while t.take_wanted(1) is .Some(_) { n += 1 }
+    while t.take_wanted(1, 3600.0, 0) is .Some(_) { n += 1 }
     assert n == 46
     ready(mut t)
     assert t.feed(0) == Feed { until: 201, end: 400.0, closed: true }
+}
+
+test "a recording stays within the limit wherever the viewer goes" {
+    let t = Timeline {}
+    let p = live(0, 300)
+    p.ended = true
+    let _ = t.merge(p, 0)
+    for focus in [1u64, 40, 200, 280, 100, 1] {
+        while t.take_wanted(focus, 60.0, 0) is .Some(ix) { let _ = t.loaded(t.entries[ix].id, 5, 0) }
+        let _ = t.evict(60.0, focus)
+        assert t.saved() <= 66.0 && t.entries[focus - 1].slot is .Ready
+        assert t.feed(focus - 1).end - t.entries[focus - 1].start >= std.num.min(30.0, 600.0 - t.entries[focus - 1].start)
+    }
 }

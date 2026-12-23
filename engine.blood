@@ -19,7 +19,11 @@ pub struct Hub {
     qualities: Vec<sbe.hls.Variant> = []
     /// Index into `qualities` of the one being saved.
     chosen: Option<u64> = .None
+    /// Why the playlist can't be read, and why the video itself can't be downloaded or saved.
     trouble: Option<str> = .None
+    snag: Option<str> = .None
+    /// When downloads began to fail. 0 while they work.
+    failing_ms: u64 = 0
     line: sbe.Timeline = sbe.Timeline {}
     /// The three below are the viewer's side: where they are and what they asked for.
     focus: u64 = 0
@@ -42,6 +46,9 @@ const MAX_SEGMENT: u64 = 64 * MIB
 /// Failed playlist reads in a row before the viewer is told, and before the link is looked up again.
 const TROUBLE_AFTER: u64 = 3
 const LOOK_UP_AFTER: u64 = 6
+/// How long downloads fail before the viewer is told, and before a stream that never gave any is given up.
+const SNAG_AFTER_MS: u64 = 3000
+const GIVE_UP_MS: u64 = 15000
 
 pub fn Hub.folder(h: Hub) -> str { "${h.root}/${h.gen}" }
 
@@ -54,8 +61,26 @@ pub fn Hub.load(mut h: Hub, link: str) {
     h.qualities = []
     h.chosen = .None
     h.trouble = .None
+    h.snag = .None
+    h.failing_ms = 0
     h.line = sbe.Timeline {}
     h.focus = 0
+}
+
+/// Notes how a download went. `problem` is why it failed.
+fn Hub.downloaded(mut h: Hub, problem: Option<str>, now_ms: u64) {
+    let .Some(why) = problem else { h.snag = .None; h.failing_ms = 0; return }
+    if h.failing_ms == 0 { h.failing_ms = now_ms }
+    if now_ms >= h.failing_ms + SNAG_AFTER_MS { h.snag = .Some(why.clone()) }
+}
+
+/// Keeps to the limit, and gives up on a stream whose playlist works but whose video never comes.
+/// Returns the ids whose files can go.
+fn Hub.tidy(mut h: Hub, now_ms: u64) -> Vec<u64> {
+    if h.failing_ms > 0 && now_ms >= h.failing_ms + GIVE_UP_MS && h.line.served_ms == 0 && h.snag is .Some(why) {
+        h.stage = .Failed { why: why.clone() }
+    }
+    h.line.evict(h.keep, h.focus)
 }
 
 /// The tallest quality within the limit, or the smallest there is.
@@ -70,6 +95,7 @@ pub fn explain(errors: str) -> str {
     for l in errors.lines() { if l.starts_with("ERROR:") { last = l[6..l.len()].trim().clone() } }
     let low = last.lower()
     if low.contains("offline") || low.contains("not currently live") || low.contains("no longer live") { return "This channel is offline right now." }
+    if low.contains("will begin") || low.contains("premieres in") || low.contains("not started") || low.contains("hasn't started") { return "This stream hasn't started yet." }
     if low.contains("unsupported url") { return "No stream was found at this link." }
     if low.contains("404") || low.contains("not found") || low.contains("does not exist") { return "There's nothing at this link. Check the spelling." }
     if low.contains("resolve host") || low.contains("getaddrinfo") || low.contains("nodename") { return "The site couldn't be reached. Check your internet connection." }
@@ -104,17 +130,30 @@ pub fn read_source(json: str) -> Option<Source> {
     } catch { std.json.Bad { .. } => .None }
 }
 
-fn look_up(link: str, yt_dlp: Option<str>) -> Result<Source, str> needs { std.sys.Fs, std.sys.Process } {
+/// Whether a link leads straight to a playlist, so that no yt-dlp is needed.
+fn is_playlist_link(link: str) -> bool {
     let path_end = link.find("?") catch { std.NotFound { .. } => link.len() }
-    if link[0..path_end].ends_with(".m3u8") { return .Ok(Source { playlist: link.clone(), title: host_of(link) }) }
+    link[0..path_end].ends_with(".m3u8")
+}
+
+/// Finds the playlist behind a link. It stops early when `wanted` says that nobody waits for it any more.
+fn look_up(link: str, yt_dlp: Option<str>, wanted: || -> bool) -> Result<Source, str> needs { std.sys.Process } {
+    if is_playlist_link(link) { return .Ok(Source { playlist: link.clone(), title: host_of(link) }) }
     let .Some(tool) = yt_dlp else {
         return .Err("Opening this kind of link needs yt-dlp. Install it with \"brew install yt-dlp\", then try again.")
     }
     let cmd = std.sys.command(tool)
     cmd.args = ["--dump-json", "--no-playlist", "--no-warnings", "--socket-timeout", "15", "--format", "b/bv*+ba", "--", link.clone()]
     cmd.timeout_ns = 60_000_000_000
-    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .Err("yt-dlp couldn't be started.") }
-    if out.timed_out { return .Err("The site took too long to answer.") }
+    let how = std.sys.SpawnOptions.piped()
+    how.stdin = .Null
+    let child = std.sys.spawn_io(cmd, how) catch { std.sys.IoError { .. } => return .Err("yt-dlp couldn't be started.") }
+    loop {
+        if !wanted() { child.abort(); return .Err("") }
+        let exit = child.wait_within(100_000_000) catch { std.sys.IoError { .. } => { child.abort(); return .Err("The site took too long to answer.") } }
+        if exit is .Some(_) { break }
+    }
+    let out = child.close() catch { std.sys.IoError { .. } => return .Err("yt-dlp stopped unexpectedly.") }
     if out.stdout.trim().is_empty() { return .Err(explain(out.stderr)) }
     match read_source(out.stdout) { .Some(s) => .Ok(s), .None => .Err("No live video was found at this link.") }
 }
@@ -135,9 +174,12 @@ fn request(url: str, max: u64) -> http.ClientRequest {
     http.ClientRequest.get(url).with_timeout(http.ClientTimeout { connect_ms: 8_000, headers_ms: 10_000, total_ms: 20_000, idle_ms: 8_000 }).with_max_response_bytes(max)
 }
 
+const REFUSED: str = "The site refuses to send the video."
+
 /// The body and final address of a page, or why it couldn't be had.
 fn get(url: str, max: u64) -> Result<http.ClientResponse, str> needs { http.Client } {
     let r = http.execute_with_redirects(request(url, max), http.RedirectConfig {}) catch { e => return .Err(why(e)) }
+    if r.status == 403 { return .Err(REFUSED) }
     if r.status != 200 { return .Err("The server answered with error ${r.status}.") }
     .Ok(r)
 }
@@ -179,6 +221,19 @@ fn nap(ms: u64) -> bool needs { std.tasks.Tasks } {
     true
 }
 
+/// `nap` in short steps. Returns false when cancelled or when the link changed.
+fn rest(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64, ms: u64) -> bool needs { std.tasks.Tasks } {
+    let left = ms
+    while left > 0 {
+        let step = std.num.min(left, 200)
+        if !nap(step) || !update(hub, gen, |mut _h| {}) { return false }
+        left -= step
+    }
+    true
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
 /// Waits for a link nobody is following yet, then follows it to its end. Runs until cancelled.
 pub fn follow_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
     loop {
@@ -198,9 +253,9 @@ pub fn follow_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.
     }
 }
 
-fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let gen = job.gen
-    let source = match look_up(job.link, job.yt_dlp) {
+    let source = match look_up(job.link, job.yt_dlp, || update(hub, gen, |mut _h| {})) {
         .Ok(s) => s
         .Err(e) => { let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: e.clone() } }); return }
     }
@@ -220,7 +275,7 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
                 let switching = current is .Some(_)
                 current = .Some(want)
                 address = qualities[want].uri.clone()
-                let _ = update(hub, gen, |mut h| { h.chosen = .Some(want); if switching { h.line.cut_next = true } })
+                let _ = update(hub, gen, |mut h| { h.chosen = .Some(want); if switching { h.line.switch() } })
             }
         }
         let wait_ms: u64 = 1000
@@ -231,6 +286,10 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
                 if sbe.hls.is_master(text) {
                     qualities = sbe.hls.variants(text, url)
                     current = .None
+                    if !qualities.is_empty() && qualities[0].silent {
+                        let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: "This stream sends its sound separately, which isn't supported yet." } })
+                        return
+                    }
                     if !qualities.is_empty() {
                         let _ = update(hub, gen, |mut h| { h.qualities = qualities.clone() })
                         continue
@@ -245,16 +304,18 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
                     failures = 0
                     let added: u64 = 0
                     let dropped: Vec<u64> = []
+                    let failed = false
                     let alive = update(hub, gen, |mut h| {
-                        added = h.line.merge(p)
-                        dropped = h.line.evict(h.keep, h.focus)
+                        added = h.line.merge(p, now_ms())
                         h.trouble = .None
                         if !h.line.entries.is_empty() { h.stage = .Running }
+                        dropped = h.tidy(now_ms())
+                        failed = h.stage is .Failed { .. }
                     })
-                    if !alive { return }
+                    if !alive || failed { return }
                     started = true
                     remove_files(hub, gen, dropped)
-                    if p.ended { return }
+                    if p.ended { keep_tidy(hub, gen); return }
                     let last = if p.segments.is_empty() { p.target } else { p.segments[p.segments.len() - 1].duration }
                     wait_ms = (std.num.min(std.num.max(if added > 0 { last * 0.8 } else { last * 0.4 }, 0.4), 5.0) * 1000.0).to_u64()
                 }
@@ -266,20 +327,30 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
                 let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: e.clone() } })
                 return
             }
-            if failures >= TROUBLE_AFTER { let _ = update(hub, gen, |mut h| { h.trouble = .Some("$e Trying again…") }) }
+            if failures >= TROUBLE_AFTER { let _ = update(hub, gen, |mut h| { h.trouble = .Some(e.clone()) }) }
             // Stream addresses expire, so after a while the link is looked up afresh.
             if started && failures % LOOK_UP_AFTER == 0 {
-                match look_up(job.link, job.yt_dlp) {
+                match look_up(job.link, job.yt_dlp, || update(hub, gen, |mut _h| {})) {
                     .Ok(s) => { address = s.playlist.clone(); qualities = []; current = .None }
                     .Err(reason) => if reason.contains("offline") {
                         let _ = update(hub, gen, |mut h| { h.line.ended = true; h.trouble = .None })
+                        keep_tidy(hub, gen)
                         return
                     }
                 }
             }
             wait_ms = std.num.min(1000 * failures, 5000)
         }
-        if !nap(wait_ms) { return }
+        if !rest(hub, gen, wait_ms) { return }
+    }
+}
+
+/// Stays with a stream whose playlist is complete until another link replaces it.
+fn keep_tidy(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    while rest(hub, gen, 400) {
+        let dropped: Vec<u64> = []
+        let _ = update(hub, gen, |mut h| { dropped = h.tidy(now_ms()) })
+        remove_files(hub, gen, dropped)
     }
 }
 
@@ -303,11 +374,12 @@ pub fn download_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { st
 }
 
 /// Returns false when cancelled and true when the link changed.
-fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
+fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     loop {
         let next: Option<Fetch> = .None
         let alive = update(hub, gen, |mut h| {
-            if h.line.take_wanted(h.focus) is .Some(ix) {
+            if h.stage is .Failed { .. } { return }
+            if h.line.take_wanted(h.focus, h.keep, now_ms()) is .Some(ix) {
                 let id = h.line.entries[ix].id
                 next = .Some(Fetch { gen, id, uri: h.line.entries[ix].uri.clone(), path: "${h.folder()}/$id.ts" })
             }
@@ -318,27 +390,34 @@ fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool ne
             continue
         }
         let size: u64 = 0
-        let full = false
+        let problem: Option<str> = .None
         match get(job.uri, MAX_SEGMENT) {
-            .Err(_) => ()
-            .Ok(r) => {
+            .Err(e) => problem = .Some(e)
+            .Ok(r) => if !is_video(r.body.view_of()) { problem = .Some("The server didn't send any video.") } else {
                 size = r.body.len()
                 if start_write(hub, gen) {
-                    save(job, move r.body) catch { std.sys.IoError { .. } => { size = 0; full = true } }
+                    save(job, move r.body) catch { std.sys.IoError { .. } => { size = 0; problem = .Some("The video couldn't be saved. Check that your disk isn't full.") } }
                     std.sync.Shared.with_mutex(hub, |mut h| { h.writing -= 1 })
                 } else { size = 0 }
             }
         }
         let kept = false
-        let retry = false
         let _ = update(hub, gen, |mut h| {
-            if size > 0 { kept = h.line.loaded(job.id, size) } else { retry = !h.line.failed(job.id) }
-            if full { h.trouble = .Some("The video couldn't be saved. Check that your disk isn't full.") }
+            // An old yt-dlp finds addresses that work for half a minute, for YouTube in particular.
+            let hint = problem == .Some(REFUSED) && !is_playlist_link(h.link)
+            h.downloaded(if hint { .Some("$REFUSED Updating yt-dlp may help.") } else { problem }, now_ms())
+            if size > 0 { kept = h.line.loaded(job.id, size, now_ms()) } else { h.line.failed(job.id, now_ms()) }
         })
         // The link changed or the segment was dropped while it downloaded.
         if size > 0 && !kept { std.sys.Fs.remove(job.path) catch { std.sys.IoError { .. } => () } }
-        if retry && !nap(400) { return false }
     }
+}
+
+/// Whether a download can be video. Portals and expired links answer with a web page instead.
+pub fn is_video(body: [u8]) -> bool {
+    let i: u64 = 0
+    while i < body.len() && body[i] <= 32 { i += 1 }
+    i < body.len() && body[i] != '<' && body[i] != '{'
 }
 
 fn start_write(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool {

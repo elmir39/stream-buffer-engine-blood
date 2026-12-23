@@ -7,6 +7,7 @@ extern service Vlc {
     fn feed(until: u64, closed: u32) = "sbe_vlc_feed"
     fn pause(on: u32) = "sbe_vlc_pause"
     fn volume(percent: i32) = "sbe_vlc_volume"
+    fn hurry(on: u32) = "sbe_vlc_hurry"
     fn tick() -> u32 = "sbe_vlc_tick"
     fn time() -> i64 = "sbe_vlc_time"
     fn frames() -> u64 = "sbe_vlc_frames"

@@ -1,6 +1,6 @@
 namespace sbe
 
-priv struct Rig { app: App, line: Timeline, ms: u64 = 1000, seq: u64 = 0, opened: Vec<u64> = [], playing: sbe.player.Report = sbe.player.Report {}, base: f64 = 0.0, paused: bool = false, feed: Feed = Feed { until: 0, end: 0.0, closed: false } }
+priv struct Rig { app: App, line: Timeline, ms: u64 = 1000, seq: u64 = 0, opened: Vec<u64> = [], playing: sbe.player.Report = sbe.player.Report {}, base: f64 = 0.0, paused: bool = false, hurry: bool = false, slow_start: u64 = 0, ready_ms: u64 = 0, feed: Feed = Feed { until: 0, end: 0.0, closed: false } }
 
 /// A pretend stream and a pretend player that behaves like the real one: it plays only what it was
 /// fed, only when it isn't paused.
@@ -17,7 +17,7 @@ priv fn Rig.arrive(mut r: Rig, count: u64) {
     let segments: Vec<sbe.hls.Segment> = []
     for i in 0..count { segments.push(sbe.hls.Segment { seq: r.seq + i, duration: 2.0, uri: "x" }) }
     r.seq += count
-    let _ = r.line.merge(sbe.hls.Playlist { target: 2.0, segments, ended: false, unsupported: .None })
+    let _ = r.line.merge(sbe.hls.Playlist { target: 2.0, segments, ended: false, unsupported: .None }, r.ms)
     for e in mut r.line.entries { if e.slot is .Wanted { e.slot = .Ready; e.bytes = 1000 } }
 }
 
@@ -30,9 +30,12 @@ priv fn Rig.act(mut r: Rig) {
                 r.base = r.line.entries[r.line.find(id) ?? 0].start
                 r.feed = feed
                 r.paused = pause
+                r.hurry = false
+                r.ready_ms = r.ms + r.slow_start
             }
             .Feed { feed } => r.feed = feed
             .Pause { on } => r.paused = on
+            .Hurry { on } => r.hurry = on
             .Close => r.playing = sbe.player.Report {}
             _ => ()
         }
@@ -44,8 +47,8 @@ priv fn Rig.act(mut r: Rig) {
 priv fn Rig.step(mut r: Rig, ms: u64) {
     for _ in 0..ms / 50 {
         r.ms += 50
-        if r.playing.state is .Playing && !r.paused {
-            if r.base + r.playing.at + 0.05 <= r.feed.end { r.playing.at += 0.05; r.playing.frames += 3 } else if r.feed.closed { r.playing.state = .Ended }
+        if r.playing.state is .Playing && !r.paused && r.ms >= r.ready_ms {
+            if r.base + r.playing.at + 0.05 <= r.feed.end { r.playing.at += if r.hurry { 0.055 } else { 0.05 }; r.playing.frames += 3 } else if r.feed.closed { r.playing.state = .Ended }
         }
         r.app.tick(r.line, r.playing, r.ms)
         r.act()
@@ -102,6 +105,75 @@ test "go live returns to the newest video" {
     r.app.handle(r.line, .GoLive)
     r.step(200)
     assert !r.app.paused && r.app.range.at_live
+}
+
+test "asking for live when already there doesn't move back" {
+    let r = rig()
+    r.live(6)
+    r.step(1500)
+    let at = r.app.pos
+    r.app.handle(r.line, .GoLive)
+    r.app.handle(r.line, .Skip { forward: true })
+    assert r.app.pos == at && r.opened.len() == 1
+}
+
+test "a double click changes nothing but the size of the window" {
+    let r = rig()
+    r.live(6)
+    r.app.handle(r.line, .Click { twice: false })
+    assert r.app.paused
+    r.step(200)
+    r.app.handle(r.line, .Click { twice: true })
+    assert !r.app.paused
+}
+
+test "a click beside the quality menu only closes it" {
+    let r = rig()
+    r.app.handle(r.line, .Open { menu: .Quality })
+    r.app.handle(r.line, .Click { twice: false })
+    r.app.handle(r.line, .Click { twice: true })
+    assert !r.app.paused && r.app.menu is .None
+}
+
+test "opening the link that is already open goes on from the same place" {
+    let r = rig()
+    r.live(6)
+    r.app.handle(r.line, .Home)
+    r.live(10)
+    let at = r.app.pos
+    r.app.handle(r.line, .WatchThis { link: "kick.com/someone" })
+    assert !r.app.acts.contains(Act.Close) && !r.app.home && !r.app.paused && r.app.pos == at
+}
+
+test "the delay is the same again after the player had to be reopened" {
+    let r = rig()
+    r.live(10)
+    let behind = r.ms.to_f64() / 1000.0 - r.app.pos
+    r.line.cut_next = true
+    r.slow_start = 600
+    r.live(30)
+    assert r.opened.len() == 2
+    assert near(r.ms.to_f64() / 1000.0 - r.app.pos, behind) && !r.hurry
+}
+
+test "a video clock that jumps doesn't move the viewer" {
+    let r = rig()
+    r.live(10)
+    let at = r.app.pos
+    r.playing.at += 60.0
+    r.live(4)
+    assert r.app.pos > at && r.app.pos < at + 6.0 && r.app.play is .Running { .. }
+}
+
+test "someone whose place was deleted while away is told when they come back" {
+    let r = rig()
+    r.app.settings.keep_minutes = 1
+    r.live(20)
+    r.app.handle(r.line, .Home)
+    r.live(120)
+    assert r.app.notice is .None
+    r.app.handle(r.line, .Return)
+    assert r.app.notice is .Some(_)
 }
 
 test "skipping back and forward moves by the chosen step" {
@@ -170,7 +242,7 @@ test "a stuck player is reopened where it was" {
     r.live(10)
     let at = r.app.pos
     r.paused = true
-    r.step(6000)
+    r.step(8000)
     assert r.opened.len() == 2
     assert std.f64.abs(r.app.pos - at) < 4.0
 }
@@ -223,7 +295,12 @@ test "mute remembers the volume" {
     assert a.volume() == 40
     a.handle(Timeline {}, .Mute)
     a.handle(Timeline {}, .Louder { up: true })
-    assert a.volume() == 5
+    assert a.volume() == 45
+    a.handle(Timeline {}, .Mute)
+    a.handle(Timeline {}, .Louder { up: false })
+    assert a.volume() == 0
+    a.handle(Timeline {}, .Mute)
+    assert a.volume() == 40
 }
 
 test "a typed limit counts only once it is applied" {

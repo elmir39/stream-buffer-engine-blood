@@ -3,7 +3,14 @@ namespace sbe.hls
 
 /// One quality listed in a master playlist.
 @derive(Eq, Show)
-pub struct Variant { height: u64, fps: u64, bandwidth: u64, uri: str }
+pub struct Variant {
+    height: u64
+    fps: u64
+    bandwidth: u64
+    uri: str
+    /// It has no sound of its own; that is in another playlist, which this app doesn't read.
+    silent: bool = false
+}
 
 @derive(Eq, Show)
 pub struct Segment { seq: u64, duration: f64, uri: str, discontinuity: bool = false }
@@ -78,10 +85,15 @@ fn uri_after(lines: Vec<str>, i: u64) -> Option<str> {
     .None
 }
 
-/// The qualities in a master playlist, best first. Audio-only entries are left out when there is video.
+/// The qualities in a master playlist, best first. Audio-only entries are left out when there is video,
+/// and silent ones when others have sound.
 pub fn variants(text: str, base: str) -> Vec<Variant> {
     let lines = text.lines()
     let out: Vec<Variant> = []
+    let apart: Vec<str> = []
+    for l in lines {
+        if l.starts_with("#EXT-X-MEDIA:") && attribute(l, "TYPE") == .Some("AUDIO") && attribute(l, "URI") is .Some(_) { apart.push(attribute(l, "GROUP-ID") ?? "") }
+    }
     for i in 0..lines.len() {
         if !lines[i].starts_with("#EXT-X-STREAM-INF") { continue }
         let .Some(uri) = uri_after(lines, i) else { continue }
@@ -89,9 +101,12 @@ pub fn variants(text: str, base: str) -> Vec<Variant> {
         let x = size.find("x") catch { std.NotFound { .. } => size.len() }
         let height = if x < size.len() { number(size[x + 1..size.len()]) } else { 0 }
         let fps = std.f64.round(std.num.parse_f64(attribute(lines[i], "FRAME-RATE") ?? "0") ?? 0.0).to_u64()
-        out.push(Variant { height, fps, bandwidth: number(attribute(lines[i], "BANDWIDTH") ?? "0"), uri: resolve(base, uri) })
+        let sound = attribute(lines[i], "AUDIO")
+        let silent = apart.find_index({ g => sound == .Some(g.clone()) }) is .Some(_)
+        out.push(Variant { height, fps, bandwidth: number(attribute(lines[i], "BANDWIDTH") ?? "0"), uri: resolve(base, uri), silent })
     }
     if out.find_index({ v => v.height > 0 }) is .Some(_) { out.retain({ v => v.height > 0 }) }
+    if out.find_index({ v => !v.silent }) is .Some(_) { out.retain({ v => !v.silent }) }
     out.sort_by({ (a: Variant, b: Variant) -> std.Ordering => b.bandwidth.cmp(a.bandwidth) })
     out
 }
@@ -99,6 +114,14 @@ pub fn variants(text: str, base: str) -> Vec<Variant> {
 pub fn Variant.label(v: Variant) -> str {
     if v.height == 0 { return "Auto" }
     if v.fps > 30 { "${v.height}p${v.fps}" } else { "${v.height}p" }
+}
+
+/// How long a segment usually is. The target duration is only an upper limit, often well above it.
+pub fn Playlist.usual(p: Playlist) -> f64 {
+    if p.segments.is_empty() { return p.target }
+    let sum: f64 = 0.0
+    for s in p.segments { sum += s.duration }
+    sum / p.segments.len().to_f64()
 }
 
 pub fn media(text: str, base: str) -> Playlist {

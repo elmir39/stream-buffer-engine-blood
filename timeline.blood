@@ -7,7 +7,7 @@ pub enum Slot {
     Wanted
     Loading
     Ready
-    /// Every attempt to download it failed. Playback steps over it.
+    /// The server no longer has it. Playback steps over it.
     Lost
 }
 
@@ -19,7 +19,11 @@ pub struct Entry {
     duration: f64
     uri: str
     slot: Slot = .Wanted
-    tries: u64 = 0
+    /// How sure it is that the server doesn't have it, see `failed`.
+    doubt: u64 = 0
+    /// When it first and last failed, and when it may be tried again.
+    failed_ms: Option<(u64, u64)> = .None
+    retry_ms: u64 = 0
     bytes: u64 = 0
     /// The video clock restarts here, so the player has to be reopened at this entry.
     cut: bool = false
@@ -31,40 +35,56 @@ pub struct Timeline {
     end: f64 = 0.0
     last_seq: Option<u64> = .None
     cut_next: bool = false
+    /// The next playlist is for another quality, which may number its segments differently.
+    switched: bool = false
+    /// When the newest segment appeared, and when a download last succeeded.
+    added_ms: u64 = 0
+    served_ms: u64 = 0
+    /// The only segment that failed since then, and whether there were others.
+    failing: Option<u64> = .None
+    many_failing: bool = false
+    /// The id of the oldest segment the server still lists.
+    listed: u64 = 1
+    /// Playlists in a row that were older than the last one, and where the first of them ended.
+    older: u64 = 0
+    older_seq: u64 = 0
     ended: bool = false
-    /// False for a finished recording: nothing is dropped, and only what's near the viewer is fetched.
+    /// False for a finished recording: only what's near the viewer is fetched and kept.
     live: bool = true
 }
 
-/// Attempts per segment before it is given up as lost.
-pub const MAX_TRIES: u64 = 4
+/// The doubt at which a segment is given up as lost, and the time between attempts.
+const MAX_DOUBT: u64 = 20
+pub const RETRY_MS: u64 = 1000
 /// How many segments behind the newest one "live" is, which leaves time to download.
 const LIVE_SEGMENTS: u64 = 3
 /// How far ahead of the viewer a recording is fetched, in seconds.
 const RECORDING_AHEAD: f64 = 90.0
-/// A sequence number this far below the last one means the stream restarted, not a stale playlist.
+/// A server can hand out a playlist that is a few segments old. One that is `OLD_GAP` segments behind
+/// and still growing after `OLD_READS` reads is a stream that restarted, and so is one `RESTART_GAP` behind.
+const OLD_GAP: u64 = 3
+const OLD_READS: u64 = 3
 const RESTART_GAP: u64 = 30
 
 pub fn Timeline.first(t: Timeline) -> f64 { if t.entries.is_empty() { 0.0 } else { t.entries[0].start } }
 
 /// Adds the segments that are new. Returns how many.
-pub fn Timeline.merge(mut t: Timeline, p: sbe.hls.Playlist) -> u64 {
+pub fn Timeline.merge(mut t: Timeline, p: sbe.hls.Playlist, now_ms: u64) -> u64 {
     if t.entries.is_empty() && t.last_seq is .None { t.live = !p.ended }
     t.ended = p.ended
     let n = p.segments.len()
     if n == 0 { return 0 }
-    if t.last_seq is .Some(last) && p.segments[n - 1].seq + RESTART_GAP < last {
-        t.last_seq = .None
-        t.cut_next = true
-    }
+    let usual = p.usual()
+    let from = t.first_new(p, usual, now_ms)
     let added: u64 = 0
-    for s in p.segments {
+    for i in from..n {
+        let s = p.segments[i]
         let cut = s.discontinuity || t.cut_next
         if t.last_seq is .Some(last) {
             if s.seq <= last { continue }
             let missed = s.seq - last - 1
             if missed > 0 {
-                t.end += missed.to_f64() * p.target
+                t.end += missed.to_f64() * usual
                 cut = true
             }
         }
@@ -75,11 +95,44 @@ pub fn Timeline.merge(mut t: Timeline, p: sbe.hls.Playlist) -> u64 {
         t.cut_next = false
         added += 1
     }
+    if added > 0 { t.added_ms = now_ms }
+    if t.last_seq == .Some(p.segments[n - 1].seq) { t.listed = if t.next_id > n { t.next_id - n } else { 1 } }
     added
 }
 
-/// The index of the entry playing at `pos`, or the nearest one.
-pub fn Timeline.at(t: Timeline, pos: f64) -> Option<u64> {
+/// The first segment of `p` that can be new. It is 0 unless the server started to number differently.
+fn Timeline.first_new(mut t: Timeline, p: sbe.hls.Playlist, usual: f64, now_ms: u64) -> u64 {
+    let .Some(last) = t.last_seq else { return 0 }
+    let n = p.segments.len()
+    let newest = p.segments[n - 1].seq
+    if t.switched {
+        t.switched = false
+        t.older = 0
+        // Every quality ends at the same moment, so the time that passed says how many are new.
+        let due = std.f64.round((now_ms - t.added_ms).to_f64() / 1000.0 / std.num.max(usual, 0.1)).to_u64()
+        let expected = last + due
+        if std.num.max(newest, expected) - std.num.min(newest, expected) <= OLD_GAP { return 0 }
+        if due == 0 { t.last_seq = .Some(newest); return n }
+        t.last_seq = .None
+        if due > n { t.end += (due - n).to_f64() * usual }
+        return if due < n { n - due } else { 0 }
+    }
+    if newest + OLD_GAP >= last { t.older = 0; return 0 }
+    if t.older == 0 { t.older_seq = newest }
+    t.older += 1
+    if newest + RESTART_GAP < last || (t.older >= OLD_READS && newest > t.older_seq) {
+        t.older = 0
+        t.last_seq = .None
+        t.cut_next = true
+    }
+    0
+}
+
+/// The next playlist will be for another quality.
+pub fn Timeline.switch(mut t: Timeline) { t.cut_next = true; t.switched = true }
+
+/// The index of the last entry that starts at or before `pos`.
+fn Timeline.started_by(t: Timeline, pos: f64) -> Option<u64> {
     let n = t.entries.len()
     if n == 0 { return .None }
     let lo: u64 = 0
@@ -88,15 +141,29 @@ pub fn Timeline.at(t: Timeline, pos: f64) -> Option<u64> {
         let mid = (lo + hi) / 2
         if t.entries[mid].start <= pos { lo = mid } else { hi = mid }
     }
-    // Inside a hole left by missed segments, the next entry is what plays.
-    if lo + 1 < n && pos >= t.entries[lo].start + t.entries[lo].duration + 0.001 { lo += 1 }
     .Some(lo)
+}
+
+/// The index of the entry playing at `pos`, or the nearest one.
+pub fn Timeline.at(t: Timeline, pos: f64) -> Option<u64> {
+    let .Some(ix) = t.started_by(pos) else { return .None }
+    // Inside a hole left by missed segments, the next entry is what plays.
+    if ix + 1 < t.entries.len() && pos >= t.entries[ix].start + t.entries[ix].duration + 0.001 { return .Some(ix + 1) }
+    .Some(ix)
 }
 
 pub fn Timeline.find(t: Timeline, id: u64) -> Option<u64> {
     if t.entries.is_empty() || id < t.entries[0].id { return .None }
     let ix = id - t.entries[0].id
     if ix < t.entries.len() { .Some(ix) } else { .None }
+}
+
+/// The longest segment at or next to `ix`. The player can stand still that long: a streamer who drops
+/// out leaves a segment that lasts longer than its pictures.
+pub fn Timeline.longest_near(t: Timeline, ix: u64) -> f64 {
+    let out: f64 = 0.0
+    for i in if ix > 0 { ix - 1 } else { 0 }..std.num.min(ix + 2, t.entries.len()) { out = std.num.max(out, t.entries[i].duration) }
+    out
 }
 
 /// Where "live" is: a few segments before the end. A recording starts at its beginning.
@@ -114,13 +181,19 @@ pub fn Timeline.is_live(t: Timeline, pos: f64) -> bool {
     pos >= t.entries[ix].start - std.num.max(5.0, t.entries[ix].duration * 1.5)
 }
 
-/// The entry to jump to when the viewer at `from` asks for `to`. Playback starts at segment
-/// boundaries, so a forward jump that lands in the segment already playing goes to the next one.
+/// The entry to jump to when the viewer at `from` asks for `to`, or nothing if there is nowhere to go.
+/// Playback starts at segment boundaries, so a jump forward that lands in the segment already playing
+/// goes to the next one. A jump back that lands where nothing is saved goes to what is saved before it.
 pub fn Timeline.aim(t: Timeline, from: f64, to: f64) -> Option<u64> {
+    if to <= from {
+        let .Some(ix) = t.started_by(to) else { return .None }
+        while ix > 0 && t.entries[ix].slot is .Lost { ix -= 1 }
+        return .Some(ix)
+    }
     let .Some(ix) = t.at(to) else { return .None }
-    let last = if t.live { t.live_index() ?? 0 } else { t.entries.len() - 1 }
-    if to > from && t.entries[ix].start <= from { ix += 1 }
-    .Some(std.num.min(ix, last))
+    if t.entries[ix].start <= from { ix += 1 }
+    ix = std.num.min(ix, if t.live && !t.ended { t.live_index() ?? 0 } else { t.entries.len() - 1 })
+    if t.entries[ix].start > from { .Some(ix) } else { .None }
 }
 
 /// The run of segments one player can read without a break.
@@ -146,64 +219,89 @@ pub fn Timeline.feed(t: Timeline, from: u64) -> Feed {
     Feed { until: t.entries[ix].id, end, closed: t.entries[ix].slot is .Lost || (ix > from && t.entries[ix].cut) }
 }
 
+/// How far ahead of the viewer a recording is fetched when `max` seconds may be kept. The rest of `max`
+/// is for what they have already watched.
+fn ahead(max: f64) -> f64 { std.num.min(RECORDING_AHEAD, max * 0.5) }
+
 /// The next segment to download and marks it as loading. What the viewer needs next comes first,
 /// then the older video, newest first.
-pub fn Timeline.take_wanted(mut t: Timeline, focus: u64) -> Option<u64> {
+pub fn Timeline.take_wanted(mut t: Timeline, focus: u64, max: f64, now_ms: u64) -> Option<u64> {
     let n = t.entries.len()
     if n == 0 { return .None }
     let from = t.find(focus) ?? 0
-    let limit = t.entries[from].start + RECORDING_AHEAD
+    let limit = t.entries[from].start + ahead(max)
     let pick: Option<u64> = .None
     for i in from..n {
         if !t.live && t.entries[i].start > limit { break }
-        if t.entries[i].slot is .Wanted { pick = .Some(i); break }
+        if t.entries[i].wanted(now_ms) { pick = .Some(i); break }
     }
     if pick is .None && t.live {
         let i = from
         while i > 0 {
             i -= 1
-            if t.entries[i].slot is .Wanted { pick = .Some(i); break }
+            if t.entries[i].wanted(now_ms) { pick = .Some(i); break }
         }
     }
     if pick is .Some(i) { t.entries[i].slot = .Loading }
     pick
 }
 
-/// Records how a download ended. Returns false if the entry has been dropped since it started.
-pub fn Timeline.loaded(mut t: Timeline, id: u64, bytes: u64) -> bool {
+fn Entry.wanted(e: Entry, now_ms: u64) -> bool { e.slot is .Wanted && now_ms >= e.retry_ms }
+
+/// Records a finished download. Returns false if the entry has been dropped since it started.
+pub fn Timeline.loaded(mut t: Timeline, id: u64, bytes: u64, now_ms: u64) -> bool {
+    t.served_ms = now_ms
+    t.failing = .None
+    t.many_failing = false
     let .Some(ix) = t.find(id) else { return false }
     t.entries[ix].slot = .Ready
     t.entries[ix].bytes = bytes
     true
 }
 
-/// Counts a failed download. Returns true once the segment is given up.
-pub fn Timeline.failed(mut t: Timeline, id: u64) -> bool {
-    let .Some(ix) = t.find(id) else { return false }
-    t.entries[ix].tries += 1
-    let lost = t.entries[ix].tries >= MAX_TRIES
-    t.entries[ix].slot = if lost { .Lost } else { .Wanted }
-    lost
+/// Records a failed download, which is tried again a little later. An outage must never cost the
+/// viewer a segment, so a failure only raises doubt when the segment itself seems to be at fault:
+/// much if others got through since the last attempt or the server stopped listing it, and a little
+/// if it is the only one that fails.
+pub fn Timeline.failed(mut t: Timeline, id: u64, now_ms: u64) {
+    let .Some(ix) = t.find(id) else { return }
+    if t.failing is .Some(other) { if other != id { t.many_failing = true } } else { t.failing = .Some(id) }
+    let (first, last) = t.entries[ix].failed_ms ?? (now_ms, now_ms)
+    t.entries[ix].failed_ms = .Some((first, now_ms))
+    t.entries[ix].doubt += if t.served_ms > last || id < t.listed { 5 } else if t.served_ms > first && !t.many_failing { 1 } else { 0 }
+    t.entries[ix].retry_ms = now_ms + RETRY_MS
+    t.entries[ix].slot = if t.entries[ix].doubt >= MAX_DOUBT { .Lost } else { .Wanted }
 }
 
-/// Drops the oldest video until at most `max` seconds are kept. Returns the ids whose files can go.
-/// For a recording, it forgets files that far behind the viewer; they can be downloaded again.
+/// Drops video until at most `max` seconds are kept, and returns the ids whose files can go. Live video
+/// goes oldest first. Time when nothing was saved doesn't count.
+/// A recording keeps what is around the viewer; the rest can be downloaded again.
 pub fn Timeline.evict(mut t: Timeline, max: f64, focus: u64) -> Vec<u64> {
     let gone: Vec<u64> = []
+    if t.entries.is_empty() { return gone }
     if !t.live {
         let from = t.find(focus) ?? 0
-        for i in 0..from {
-            if t.entries[i].slot is .Ready && t.entries[i].start + max < t.entries[from].start {
-                gone.push(t.entries[i].id)
-                t.entries[i].slot = .Wanted
-                t.entries[i].bytes = 0
+        let here = t.entries[from].start
+        let ahead = ahead(max)
+        // The player may already have been told to read this far.
+        let told = t.feed(from).until
+        for e in mut t.entries {
+            let old = e.start + e.duration + max - ahead < here
+            let far = e.start > here + ahead && e.id >= told
+            if e.slot is .Ready && (old || far) {
+                gone.push(e.id)
+                e.slot = .Wanted
+                e.bytes = 0
             }
         }
         return gone
     }
+    let kept: f64 = 0.0
+    for e in t.entries { if !(e.slot is .Lost) { kept += e.duration } }
     let k: u64 = 0
-    while k + LIVE_SEGMENTS + 1 < t.entries.len() && t.end - t.entries[k].start > max {
+    while k + LIVE_SEGMENTS + 1 < t.entries.len() && kept > max {
         gone.push(t.entries[k].id)
+        if !(t.entries[k].slot is .Lost) { kept -= t.entries[k].duration }
         k += 1
     }
     if k > 0 { t.entries = t.entries.slice(k, t.entries.len()) }

@@ -46,3 +46,12 @@ test "links resolve against the playlist's address" {
     assert resolve("https://h/a/b.m3u8", "//cdn/c.ts") == "https://cdn/c.ts"
     assert resolve("https://h", "c.ts") == "https://h/c.ts"
 }
+
+test "qualities without sound of their own are left out if they can be" {
+    let sound = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a.m3u8\"\n"
+    let apart = "#EXT-X-STREAM-INF:BANDWIDTH=9000,RESOLUTION=1920x1080,AUDIO=\"a\"\nhigh.m3u8\n"
+    let whole = "#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=640x360\nlow.m3u8\n"
+    let v = variants("$sound$apart$whole", "https://h/m.m3u8")
+    assert v.len() == 1 && v[0].height == 360 && !v[0].silent
+    assert variants("$sound$apart", "https://h/m.m3u8")[0].silent
+}

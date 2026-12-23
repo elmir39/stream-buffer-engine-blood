@@ -145,7 +145,7 @@ fn player(a: sbe.App, mut v: ui.View<sbe.Msg>) {
         if !a.image.is_none() { v.image("frame", ui.Size { w: a.frame_w * scale, h: a.frame_h * scale }, a.image) }
     }
     v.on_input { move e => match e.kind {
-        .Down { button: .Left, clicks } => if clicks == 2 { ui.Reply.Send(sbe.Msg.Fullscreen) } else { ui.Reply.Send(sbe.Msg.Toggle) }
+        .Down { button: .Left, clicks } => ui.Reply.Send(sbe.Msg.Click { twice: clicks == 2 })
         .Move => ui.Reply.Send(sbe.Msg.Moved)
         _ => ui.Reply.Pass
     } }
@@ -157,22 +157,23 @@ fn player(a: sbe.App, mut v: ui.View<sbe.Msg>) {
         top_bar(a, mut v)
         if !(a.stage is .Failed { .. }) && !(a.play is .Nothing) { bottom_bar(a, vp.w, mut v) }
     }
-    if a.menu is .None {
+    if !(a.menu is .Settings) {
         v.key(.Space, ui.Mods {}, .Toggle)
-        v.key(.Char { ch: 'k' }, ui.Mods {}, .Toggle)
+        for ch in both_cases('k') { v.key(.Char { ch }, ui.Mods {}, .Toggle) }
         v.key(.Left, ui.Mods {}, .Skip { forward: false })
         v.key(.Right, ui.Mods {}, .Skip { forward: true })
         v.key(.Up, ui.Mods {}, .Louder { up: true })
         v.key(.Down, ui.Mods {}, .Louder { up: false })
-        v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
-        v.key(.Char { ch: 'l' }, ui.Mods {}, .GoLive)
-        v.key(.Char { ch: 'f' }, ui.Mods {}, .Fullscreen)
-        if a.fullscreen { v.key(.Escape, ui.Mods {}, .Fullscreen) }
-    } else if a.menu is .Quality {
-        v.key(.Escape, ui.Mods {}, .Open { menu: .None })
+        for ch in both_cases('m') { v.key(.Char { ch }, ui.Mods {}, .Mute) }
+        for ch in both_cases('l') { v.key(.Char { ch }, ui.Mods {}, .GoLive) }
+        for ch in both_cases('f') { v.key(.Char { ch }, ui.Mods {}, .Fullscreen) }
+        if a.menu is .Quality { v.key(.Escape, ui.Mods {}, .Open { menu: .None }) } else if a.fullscreen { v.key(.Escape, ui.Mods {}, .Fullscreen) }
     }
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open { menu: .Settings })
 }
+
+/// With Caps Lock on, a letter key arrives as its capital.
+fn both_cases(ch: u32) -> Vec<u32> { [ch, ch - 32] }
 
 /// Centres something over the video without catching clicks meant for it.
 fn centred(mut v: ui.View<sbe.Msg>) -> ui.Box {
@@ -197,8 +198,6 @@ fn paused_mark(mut v: ui.View<sbe.Msg>) {
         v.col("disc", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(black(0.55)), radius: 36.0, pad: ui.Insets.zero() }) }) { mut v =>
             v.system_symbol("icon", "play.fill", 36.0, 28.0, 2, .Color { color: ink(TEXT) })
         }
-        v.on_click(.Toggle)
-        v.describe(0, "Play")
     }
 }
 
@@ -249,7 +248,7 @@ fn bottom_bar(a: sbe.App, width: f32, mut v: ui.View<sbe.Msg>) {
         }
         v.on_input { move e => match e.kind {
             .Move => ui.Reply.Send(sbe.Msg.Moved)
-            .Down { .. } => ui.Reply.Take
+            .Down { .. } => if a.menu is .Quality { ui.Reply.Send(sbe.Msg.Open { menu: .None }) } else { ui.Reply.Take }
             _ => ui.Reply.Pass
         } }
     }
@@ -302,7 +301,7 @@ fn buttons(a: sbe.App, mut v: ui.View<sbe.Msg>) {
         icon(mut v, "back", "Back $step seconds", skip_symbol(false, step), 17.0, .Skip { forward: false })
         icon(mut v, "forward", "Forward $step seconds", skip_symbol(true, step), 17.0, .Skip { forward: true })
         icon(mut v, "mute", if a.volume() == 0 { "Unmute" } else { "Mute" }, if a.volume() == 0 { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, 16.0, .Mute)
-        ui.kit.slider(mut v, "volume", "Volume", a.volume().to_f32(), ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: 90.0 }, .Dark) { p => sbe.Msg.Volume { percent: p.to_u64() } }
+        volume_bar(a, mut v)
         v.spacer("gap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         v.text("time", time_text(a), v.style(type_style(13.0, ui.FACE_MEDIUM, TEXT)))
         v.spacer("space", .Fill, .Fixed { pt: 1.0 })
@@ -312,6 +311,37 @@ fn buttons(a: sbe.App, mut v: ui.View<sbe.Msg>) {
             v.button_box("quality", a.quality, .Hug, .Fixed { pt: 30.0 }, v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), color: .Some(ink(TEXT)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center) }), .Open { menu: .Quality })
         }
         icon(mut v, "full", "Full screen", if a.fullscreen { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, 15.0, .Fullscreen)
+    }
+}
+
+/// The app's own slider, because the toolkit's keeps the arrow keys once it has been clicked.
+fn volume_bar(a: sbe.App, mut v: ui.View<sbe.Msg>) {
+    let width: f32 = 90.0
+    let knob: f32 = 14.0
+    let filled = (width - knob) * a.volume().to_f32() / 100.0
+    v.stack("volume", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.col("track_box", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.rect("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(white(0.28)), radius: 2.0 }) })
+        }
+        v.col("fill_box", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fixed { pt: filled + knob * 0.5 }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ink(TEXT)), radius: 2.0 }) })
+        }
+        v.row("knob_box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed { pt: filled }, .Fill)
+            v.rect("knob", ui.Box { w: .Fixed { pt: knob }, h: .Fixed { pt: knob }, style: v.style(ui.Style { bg: .Some(ink(TEXT)), radius: knob * 0.5 }) })
+        }
+    }
+    v.describe(0, "Volume")
+    let dragging = a.volume_drag
+    v.on_input { move e =>
+        let share = ui.clamp01((e.x - knob * 0.5) / std.num.max(e.rect.w - knob, 1.0))
+        let percent = std.f32.round(share * 20.0).to_u64() * 5
+        match e.kind {
+            .Down { .. } => ui.Reply.Send(sbe.Msg.Volume { percent, held: true })
+            .Move => ui.Reply.Send(if dragging { sbe.Msg.Volume { percent, held: true } } else { sbe.Msg.Moved })
+            .Up { .. } | .Cancel => ui.Reply.Send(sbe.Msg.VolumeDone)
+            _ => ui.Reply.Pass
+        }
     }
 }
 

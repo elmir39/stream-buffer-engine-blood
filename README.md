@@ -14,7 +14,7 @@ You need macOS 15 or later on Apple Silicon.
 
 1. Install the Xcode Command Line Tools with `xcode-select --install`.
 2. Install [VLC](https://www.videolan.org/vlc/) in your Applications folder.
-3. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with `brew install yt-dlp`.
+3. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with `brew install yt-dlp`. If you already have it, run `brew upgrade yt-dlp`. With an old version, YouTube stops sending video after about 30 seconds.
 4. Install [Blood](https://github.com/anomalyco/blood#get-started). `package.blood` pins version 0.0.20.
 5. Build and start the app:
 
@@ -47,6 +47,8 @@ Paste a link such as `kick.com/someone` and press Return. You can also paste the
 
 The controls show how far behind live you are. If you need to stop for a while, pause both and start both again.
 
+Ad breaks and quality changes don't add to your delay. After one, the app plays about 10% faster for a few seconds until you are as far behind as before. If the server never sends part of the stream, the app moves past that part and tells you how long it was. Check that you still line up after that.
+
 For the last second or two, use pause and not the arrow keys. A skip lands on the start of a segment, which is usually about 2 seconds long on Kick.
 
 ## Change the settings
@@ -61,6 +63,8 @@ Select the gear icon. The app applies and saves each change right away.
 
 To use your own number, type it in the **Other** field and press Return. Until then, nothing changes. Press Escape to cancel.
 
+The limit counts saved video only, so time when your Mac slept or was offline doesn't use it up. For a recording, the app keeps only the part around your place.
+
 An hour of 1080p video takes about 4 GB. If you stay paused for longer than the longest video to save, the app deletes the video at your place. It then moves you to the oldest video that it still has, and tells you.
 
 The settings are in `~/Library/Application Support/stream-buffer/settings.json`. The saved video is in `~/Library/Caches/stream-buffer`. To keep both in another folder, set `STREAM_BUFFER_HOME` to that folder.
@@ -69,7 +73,7 @@ The app deletes the saved video when you quit, close the window, press Control-C
 
 ## Know the limits
 
-- The app plays MPEG-TS streams. It shows a message for encrypted streams and for streams in fragmented MP4.
+- The app plays MPEG-TS streams. It shows a message for encrypted streams, for streams in fragmented MP4, and for streams that send their sound separately.
 - Playback starts at segment boundaries, so a skip can land a few seconds away from the exact time.
 - Blood's HTTP library supports only TLS 1.3 and IPv4. A server without them doesn't work.
 - Blood is a pre-alpha language, and its TLS code is unaudited.
@@ -104,3 +108,9 @@ python3 tests/e2e.py /tmp/shots
 ```
 
 The tests save screenshots in the folder that you name. To run only some scenarios, add their names, such as `pause` or `flaky`.
+
+A second set plays streams from servers that misbehave, with outages, missing video, and jumps in the video clock:
+
+```sh
+python3 tests/trouble.py
+```

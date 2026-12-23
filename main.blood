@@ -132,6 +132,7 @@ priv fn show(
                 }
                 .Feed { feed } => sbe.player.Vlc.feed(feed.until, if feed.closed { 1 } else { 0 })
                 .Pause { on } => sbe.player.Vlc.pause(if on { 1 } else { 0 })
+                .Hurry { on } => sbe.player.Vlc.hurry(if on { 1 } else { 0 })
                 .Volume => sbe.player.Vlc.volume(app.volume().to_i32())
                 .Close => sbe.player.Vlc.close()
                 .Save => { saved = false; save_at = now_ms + 400 }
@@ -163,7 +164,7 @@ priv fn show(
 }
 
 fn respond(mut app: App, line: Timeline, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    if msg is .Fullscreen { cmds.fullscreen() }
+    if msg is .Fullscreen || (msg is .Click { twice: true } && !(app.menu is .Quality)) { cmds.fullscreen() }
     app.handle(line, move msg)
     move cmds
 }
@@ -183,7 +184,8 @@ fn read_hub(mut app: App, h: sbe.engine.Hub) {
     if h.gen == 0 { return }
     app.stage = if app.no_player { .Failed { why: "VLC wasn't found. Install it in your Applications folder, then open this app again." } } else { h.stage.clone() }
     app.title = h.title.clone()
-    app.trouble = h.trouble.clone()
+    let problem = if h.snag is .Some(_) { h.snag.clone() } else { h.trouble.clone() }
+    app.trouble = if problem is .Some(why) { .Some("$why Trying again…") } else { .None }
     if app.qualities.len() != h.qualities.len() { app.qualities = h.qualities.clone() }
     app.quality = if h.chosen is .Some(ix) && ix < h.qualities.len() { h.qualities[ix].label() } else { "" }
 }

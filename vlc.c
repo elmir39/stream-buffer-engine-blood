@@ -35,6 +35,9 @@ typedef unsigned (*format_fn)(void **, char *, unsigned *, unsigned *, unsigned 
     X(void, libvlc_media_player_stop, (libvlc_media_player_t *)) \
     X(int64_t, libvlc_media_player_get_time, (libvlc_media_player_t *)) \
     X(int, libvlc_media_player_get_state, (libvlc_media_player_t *)) \
+    X(int, libvlc_media_player_set_rate, (libvlc_media_player_t *, float)) \
+    X(int, libvlc_video_get_track_count, (libvlc_media_player_t *)) \
+    X(int, libvlc_audio_get_track_count, (libvlc_media_player_t *)) \
     X(int, libvlc_audio_get_volume, (libvlc_media_player_t *)) \
     X(int, libvlc_audio_set_volume, (libvlc_media_player_t *, int)) \
     X(void, libvlc_video_set_format_callbacks, (libvlc_media_player_t *, format_fn, void (*)(void *))) \
@@ -45,6 +48,7 @@ VLC_CALLS(DECLARE)
 
 enum { VLC_PLAYING = 3, VLC_PAUSED = 4, VLC_STOPPED = 5, VLC_ENDED = 6, VLC_ERROR = 7 };
 enum { NONE, OPENING, PLAYING, PAUSED, ENDED, FAILED };
+#define HURRY_RATE 1.1f
 enum { MAX_W = 1920, MAX_H = 1080, PACKET = 188 };
 
 typedef struct {
@@ -54,7 +58,7 @@ typedef struct {
     FILE *file;
     atomic_uint_fast64_t until;
     atomic_bool closed, quit;
-    bool pause;
+    bool pause, hurry, hurrying;
     int volume;
     pthread_mutex_t lock;
     uint8_t *front, *back;
@@ -202,10 +206,11 @@ uint32_t sbe_vlc_open(const char *dir, uint64_t id, uint64_t until, uint32_t clo
 }
 
 void sbe_vlc_pause(uint32_t on) { if (now) now->pause = on; }
+void sbe_vlc_hurry(uint32_t on) { if (now) now->hurry = on; }
 void sbe_vlc_volume(int32_t percent) { if (now) now->volume = percent; }
 
 /* Applies the wanted pause and volume, which VLC drops when asked too early, and returns the state.
- * A player opened paused still shows its first frame, silently. */
+ * A player opened paused still shows its first frame, silently. Sound alone has no frame to wait for. */
 uint32_t sbe_vlc_tick(void) {
     Session *s = now;
     if (!s) return NONE;
@@ -213,7 +218,13 @@ uint32_t sbe_vlc_tick(void) {
     pthread_mutex_lock(&s->lock);
     bool visible = s->shown > 0;
     pthread_mutex_unlock(&s->lock);
-    if (s->pause && state == VLC_PLAYING && visible) libvlc_media_player_set_pause(s->player, 1);
+    bool only_sound = !visible && s->pause && libvlc_media_player_get_time(s->player) > 300
+        && libvlc_audio_get_track_count(s->player) > 0 && libvlc_video_get_track_count(s->player) <= 0;
+    if (s->hurry != s->hurrying && state == VLC_PLAYING) {
+        s->hurrying = s->hurry;
+        libvlc_media_player_set_rate(s->player, s->hurry ? HURRY_RATE : 1.0f);
+    }
+    if (s->pause && state == VLC_PLAYING && (visible || only_sound)) libvlc_media_player_set_pause(s->player, 1);
     if (!s->pause && state == VLC_PAUSED) libvlc_media_player_set_pause(s->player, 0);
     int volume = s->pause ? 0 : s->volume;
     if (libvlc_audio_get_volume(s->player) != volume) libvlc_audio_set_volume(s->player, volume);

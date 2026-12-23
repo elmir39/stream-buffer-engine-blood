@@ -11,6 +11,7 @@ test "the quality limit picks the best that fits" {
 
 test "yt-dlp's errors become plain sentences" {
     assert explain("WARNING: x\nERROR: [kick:live] abc: The channel is currently offline\n") == "This channel is offline right now."
+    assert explain("ERROR: [youtube] abc: This live event will begin in 2 hours.") == "This stream hasn't started yet."
     assert explain("ERROR: Unsupported URL: https://a.b") == "No stream was found at this link."
     assert explain("ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge; see https://x") == "The site refused to open this stream."
     assert !explain("ERROR: [kick:live] KeyError('data'); please report this issue on https://x").contains("KeyError")
@@ -35,4 +36,22 @@ test "a new link starts from nothing" {
     h.line.end = 50.0
     h.load("https://a.b/2")
     assert h.gen == 2 && h.line.end == 0.0 && h.folder() == "/x/2" && h.stage is .Finding
+}
+
+test "a web page is not taken for video" {
+    for (text, want) in [("G@", true), ("\n <html>", false), ("{\"error\":1}", false), ("", false)] {
+        let body = std.bytes.of_str(text)
+        assert is_video(body.view_of()) == want
+    }
+}
+
+test "a stream that never sends video is given up, and one that did isn't" {
+    for served in [0u64, 500] {
+        let h = Hub { root: "/x", stage: .Running }
+        h.line.served_ms = served
+        for i in 1..20u64 { h.downloaded(.Some("why"), i * 1000); let _ = h.tidy(i * 1000) }
+        assert h.stage is .Failed { .. } == (served == 0) && h.snag is .Some(_)
+        h.downloaded(.None, 30_000)
+        assert h.snag is .None
+    }
 }
