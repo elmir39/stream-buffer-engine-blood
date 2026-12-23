@@ -12,16 +12,26 @@ It is a rewrite of [stream-buffer-engine](https://github.com/elmir39/stream-buff
 
 You need macOS 15 or later on Apple Silicon.
 
-1. Install the Xcode Command Line Tools with `xcode-select --install`.
-2. Install [VLC](https://www.videolan.org/vlc/) in your Applications folder.
-3. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with `brew install yt-dlp`. If you already have it, run `brew upgrade yt-dlp`. With an old version, YouTube stops sending video after about 30 seconds.
-4. Install [Blood](https://github.com/anomalyco/blood#get-started). `package.blood` pins version 0.0.20.
-5. Build and start the app:
+1. Install [VLC](https://www.videolan.org/vlc/) in your Applications folder.
+2. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with `brew install yt-dlp`. If you already have it, run `brew upgrade yt-dlp`. With an old version, YouTube stops sending video after about 30 seconds.
+3. Download the zip file from the [latest release](https://github.com/elmir39/stream-buffer-engine-blood/releases/latest), open it, and move Stream Buffer to your Applications folder.
+4. Open Stream Buffer. macOS blocks it the first time, because the app isn't signed with a paid Apple developer account. Close the message, go to System Settings > Privacy & Security, and click Open Anyway.
+
+You need yt-dlp only for links to sites such as Kick, Twitch, and YouTube. Links to `.m3u8` playlists work without it.
+
+### Build it yourself
+
+1. Install the Xcode Command Line Tools with `xcode-select --install`. They include the C compiler that Blood needs.
+2. Install VLC and yt-dlp as described above.
+3. Install [Blood](https://github.com/anomalyco/blood#get-started). `package.blood` pins version 0.0.20.
+4. Build and start the app:
 
 	```sh
 	blood build sbe.main -o dist/stream-buffer
 	./dist/stream-buffer
 	```
+
+To make the zip file for a release, run `./package-mac.sh`.
 
 ## Watch a stream
 
@@ -92,6 +102,7 @@ The app deletes the saved video when you quit, close the window, press Control-C
 | `player.blood`, `vlc.c` | The connection to VLC. VLC calls back from its own threads, so this part is in C. |
 | `main.blood` | The window and the main loop |
 | `drive.blood` | Scripted runs for the end-to-end tests |
+| `package-mac.sh` | Makes the Mac app and its zip file |
 
 ## Run the tests
 
