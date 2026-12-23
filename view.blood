@@ -224,7 +224,9 @@ fn failed(a: sbe.App, why: str, mut v: ui.View<sbe.Msg>) {
 
 fn top_bar(a: sbe.App, mut v: ui.View<sbe.Msg>) {
     let fade = ui.Gradient { from: black(0.9), to: black(0.0), vertical: true }
-    v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 96.0 }, gap: 8.0, align: .Start, style: v.style(ui.Style { overlay: true, gradient: .Some(fade), pad: ui.Insets { left: 12.0, top: 12.0, right: 14.0, bottom: 0.0 } }) }) { mut v =>
+    // Clear of the window's own buttons, which full screen hides.
+    let left: f32 = if a.fullscreen { 12.0 } else { 84.0 }
+    v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 96.0 }, gap: 8.0, align: .Start, style: v.style(ui.Style { overlay: true, gradient: .Some(fade), pad: ui.Insets { left, top: 12.0, right: 14.0, bottom: 0.0 } }) }) { mut v =>
         icon(mut v, "back", "Back", "chevron.left", 16.0, .Home)
         v.col("titles", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, justify: .Center }) { mut v =>
             v.text("name", short_link(if a.title.is_empty() { a.link } else { a.title }, 90), v.style(type_style(14.0, ui.FACE_SEMIBOLD, TEXT)))

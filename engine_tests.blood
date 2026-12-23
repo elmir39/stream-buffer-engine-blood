@@ -12,7 +12,8 @@ test "the quality limit picks the best that fits" {
 test "yt-dlp's errors become plain sentences" {
     assert explain("WARNING: x\nERROR: [kick:live] abc: The channel is currently offline\n") == "This channel is offline right now."
     assert explain("ERROR: Unsupported URL: https://a.b") == "No stream was found at this link."
-    assert explain("") == "The stream couldn't be opened."
+    assert explain("ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge; see https://x") == "The site refused to open this stream."
+    assert !explain("ERROR: [kick:live] KeyError('data'); please report this issue on https://x").contains("KeyError")
 }
 
 test "the stream address and title are read from yt-dlp" {

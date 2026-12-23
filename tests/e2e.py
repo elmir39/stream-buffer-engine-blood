@@ -19,7 +19,9 @@ def near(a, b, by=0.6): return abs(a - b) <= by
 
 
 def pause(s):
-    assert near(s[8]["pos"], s[9]["pos"], 0.3) and near(s[9]["pos"], s[18]["pos"], 0.05), "moved while paused"
+    # Space is pressed 0.1 s after the first of these, and the player needs a moment to stop.
+    assert near(s[8]["pos"], s[9]["pos"], 0.5), "was slow to pause"
+    assert near(s[9]["pos"], s[18]["pos"], 0.05), "moved while paused"
     assert near(s[22]["pos"], s[18]["pos"] + 3.9), "didn't go on from the same moment"
     assert s[9]["paused"] and not s[22]["live"] and s[25]["live"], "live state is wrong"
 

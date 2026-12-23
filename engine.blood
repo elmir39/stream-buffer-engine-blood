@@ -70,8 +70,10 @@ pub fn explain(errors: str) -> str {
     if low.contains("unsupported url") { return "No stream was found at this link." }
     if low.contains("404") || low.contains("not found") || low.contains("does not exist") { return "There's nothing at this link. Check the spelling." }
     if low.contains("resolve host") || low.contains("getaddrinfo") || low.contains("nodename") { return "The site couldn't be reached. Check your internet connection." }
-    if last.is_empty() { return "The stream couldn't be opened." }
-    "The stream couldn't be opened. $last"
+    if low.contains("drm") { return "This stream is copy-protected, so it can't be saved." }
+    if low.contains("private") || low.contains("log in") || low.contains("sign in") || low.contains("login") { return "This stream needs an account, so the app can't open it." }
+    if low.contains("403") || low.contains("forbidden") { return "The site refused to open this stream." }
+    "The stream couldn't be opened. If it plays in your browser, update yt-dlp and try again."
 }
 
 /// Background tasks can't read the environment, so the app looks this up before starting them.
