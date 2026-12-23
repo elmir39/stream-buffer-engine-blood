@@ -103,6 +103,7 @@ The app deletes the saved video when you quit, close the window, press Control-C
 | `main.blood` | The window and the main loop |
 | `drive.blood` | Scripted runs for the end-to-end tests |
 | `package-mac.sh` | Makes the Mac app and its zip file |
+| `icon.swift` | Draws the app icon |
 
 ## Run the tests
 

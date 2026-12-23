@@ -12,6 +12,10 @@ rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses/blood"
 blood build sbe.main -o dist/stream-buffer
 cp dist/stream-buffer "$app/Contents/MacOS/stream-buffer"
+iconset=$(mktemp -d)/icon.iconset
+mkdir "$iconset"
+swift icon.swift "$iconset"
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/icon.icns"
 cp LICENSE "$app/Contents/Resources/licenses/"
 cp "$blood_notices/LICENSE" "$blood_notices/THIRD-PARTY-NOTICES.md" "$blood_notices/UNICODE-LICENSE.txt" "$app/Contents/Resources/licenses/blood/"
 
@@ -21,6 +25,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key><string>stream-buffer</string>
+	<key>CFBundleIconFile</key><string>icon</string>
 	<key>CFBundleIdentifier</key><string>io.github.elmir39.stream-buffer</string>
 	<key>CFBundleName</key><string>Stream Buffer</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
