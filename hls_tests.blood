@@ -1,0 +1,48 @@
+namespace sbe.hls
+
+// Cut down from a real Kick master playlist: quoted commas, unsorted attributes, subtitles.
+priv const KICK: str = r##"#EXTM3U
+#EXT-X-SESSION-DATA:DATA-ID="NODE",VALUE="x"
+#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="480p30",NAME="480p"
+#EXT-X-STREAM-INF:BANDWIDTH=1427999,RESOLUTION=852x480,CODECS="avc1.4D401F,mp4a.40.2",VIDEO="480p30",FRAME-RATE=30.000
+https://cdn.example/480.m3u8
+#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=7000000,BANDWIDTH=8993161,CODECS="avc1.64002A,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=59.940
+1080/index.m3u8?t=a/b
+#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS="mp4a.40.2"
+audio.m3u8
+"##
+
+test "qualities are listed best first, without audio-only entries" {
+    let v = variants(KICK, "https://cdn.example/live/master.m3u8?token=x/y")
+    assert v.len() == 2
+    assert v[0] == Variant { height: 1080, fps: 60, bandwidth: 8993161, uri: "https://cdn.example/live/1080/index.m3u8?t=a/b" }
+    assert v[0].label() == "1080p60"
+    assert v[1].label() == "480p"
+}
+
+test "a media playlist gives numbered segments" {
+    let p = media("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:1590\n#EXT-X-PROGRAM-DATE-TIME:2026-12-23T21:09:38.755Z\n#EXTINF:1.986,live\nhttps://a/1\n#EXT-X-DISCONTINUITY\n#EXTINF:1.985,live\n#EXT-X-PROGRAM-DATE-TIME:x\nb.ts\n", "https://a/x/y.m3u8")
+    assert p.segments.len() == 2
+    assert p.segments[0] == Segment { seq: 1590, duration: 1.986, uri: "https://a/1" }
+    assert p.segments[1] == Segment { seq: 1591, duration: 1.985, uri: "https://a/x/b.ts", discontinuity: true }
+    assert !p.ended && p.unsupported is .None
+}
+
+test "windows line endings are accepted" {
+    let p = media("#EXTM3U\r\n#EXT-X-MEDIA-SEQUENCE:7\r\n#EXTINF:2,\r\na.ts\r\n#EXT-X-ENDLIST\r\n", "https://h/p.m3u8")
+    assert p.ended && p.segments.len() == 1
+    assert p.segments[0].uri == "https://h/a.ts"
+}
+
+test "encrypted and fragmented MP4 streams are refused with a reason" {
+    assert media("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n", "https://h/p").unsupported is .Some(_)
+    assert media("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\"\n", "https://h/p").unsupported is .Some(_)
+    assert media("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n", "https://h/p").unsupported is .None
+}
+
+test "links resolve against the playlist's address" {
+    assert resolve("https://h/a/b.m3u8?q=1/2", "c.ts") == "https://h/a/c.ts"
+    assert resolve("https://h/a/b.m3u8", "/c.ts") == "https://h/c.ts"
+    assert resolve("https://h/a/b.m3u8", "//cdn/c.ts") == "https://cdn/c.ts"
+    assert resolve("https://h", "c.ts") == "https://h/c.ts"
+}

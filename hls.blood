@@ -1,0 +1,138 @@
+/// Reads HLS playlists. Pure text in, plain data out.
+namespace sbe.hls
+
+/// One quality listed in a master playlist.
+@derive(Eq, Show)
+pub struct Variant { height: u64, fps: u64, bandwidth: u64, uri: str }
+
+@derive(Eq, Show)
+pub struct Segment { seq: u64, duration: f64, uri: str, discontinuity: bool = false }
+
+pub struct Playlist {
+    target: f64
+    segments: Vec<Segment>
+    ended: bool
+    /// Why this app can't play the stream, if it can't.
+    unsupported: Option<str>
+}
+
+pub fn is_master(text: str) -> bool { text.contains("#EXT-X-STREAM-INF") }
+
+pub fn is_playlist(text: str) -> bool { text.trim().starts_with("#EXTM3U") }
+
+fn scheme_end(url: str) -> Option<u64> {
+    let at = url.find("://") catch { std.NotFound { .. } => return .None }
+    .Some(at + 3)
+}
+
+/// `uri` as an absolute URL, read from a playlist at `base`.
+pub fn resolve(base: str, uri: str) -> str {
+    if uri.starts_with("http://") || uri.starts_with("https://") { return uri.clone() }
+    let .Some(host_at) = scheme_end(base) else { return uri.clone() }
+    if uri.starts_with("//") {
+        let scheme = base[0..host_at - 2]
+        return "$scheme$uri"
+    }
+    let host_end = base.find_from("/", host_at) catch { std.NotFound { .. } => base.len() }
+    let origin = base[0..host_end]
+    if uri.starts_with("/") { return "$origin$uri" }
+    // A query can contain slashes, so the folder is worked out from the path alone.
+    let path_end = base.find_from("?", host_at) catch { std.NotFound { .. } => base.len() }
+    let cut = host_end
+    for i in host_end..path_end { if base.byte(i) == '/' { cut = i } }
+    let folder = base[0..cut]
+    "$folder/$uri"
+}
+
+/// The value of attribute `name` in a tag line. Quoted values may contain commas.
+fn attribute(line: str, name: str) -> Option<str> {
+    let at: u64 = line.find(":") catch { std.NotFound { .. } => return .None }
+    at += 1
+    while at < line.len() {
+        let eq = line.find_from("=", at) catch { std.NotFound { .. } => return .None }
+        let key = line[at..eq].trim()
+        let from = eq + 1
+        let quoted = from < line.len() && line.byte(from) == '"'
+        let start = if quoted { from + 1 } else { from }
+        let stop = line.find_from(if quoted { "\"" } else { "," }, start) catch { std.NotFound { .. } => line.len() }
+        if key == name { return .Some(line[start..stop].clone()) }
+        at = if quoted { line.find_from(",", stop) catch { std.NotFound { .. } => line.len() } } else { stop }
+        at += 1
+    }
+    .None
+}
+
+fn number(text: str) -> u64 {
+    let end: u64 = 0
+    while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+    std.num.parse_u64(text[0..end]) ?? 0
+}
+
+/// The first line after `i` that is not blank and not a tag.
+fn uri_after(lines: Vec<str>, i: u64) -> Option<str> {
+    for j in i + 1..lines.len() {
+        let l = lines[j].trim()
+        if l.starts_with("#EXT-X-STREAM-INF") || l.starts_with("#EXTINF") { return .None }
+        if !l.is_empty() && !l.starts_with("#") { return .Some(l.clone()) }
+    }
+    .None
+}
+
+/// The qualities in a master playlist, best first. Audio-only entries are left out when there is video.
+pub fn variants(text: str, base: str) -> Vec<Variant> {
+    let lines = text.lines()
+    let out: Vec<Variant> = []
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("#EXT-X-STREAM-INF") { continue }
+        let .Some(uri) = uri_after(lines, i) else { continue }
+        let size = attribute(lines[i], "RESOLUTION") ?? ""
+        let x = size.find("x") catch { std.NotFound { .. } => size.len() }
+        let height = if x < size.len() { number(size[x + 1..size.len()]) } else { 0 }
+        let fps = std.f64.round(std.num.parse_f64(attribute(lines[i], "FRAME-RATE") ?? "0") ?? 0.0).to_u64()
+        out.push(Variant { height, fps, bandwidth: number(attribute(lines[i], "BANDWIDTH") ?? "0"), uri: resolve(base, uri) })
+    }
+    if out.find_index({ v => v.height > 0 }) is .Some(_) { out.retain({ v => v.height > 0 }) }
+    out.sort_by({ (a: Variant, b: Variant) -> std.Ordering => b.bandwidth.cmp(a.bandwidth) })
+    out
+}
+
+pub fn Variant.label(v: Variant) -> str {
+    if v.height == 0 { return "Auto" }
+    if v.fps > 30 { "${v.height}p${v.fps}" } else { "${v.height}p" }
+}
+
+pub fn media(text: str, base: str) -> Playlist {
+    let lines = text.lines()
+    let seq: u64 = 0
+    let target: f64 = 4.0
+    let ended = false
+    let discontinuity = false
+    let unsupported: Option<str> = .None
+    let segments: Vec<Segment> = []
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if l.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+            seq = number(l[22..l.len()].trim())
+        } else if l.starts_with("#EXT-X-TARGETDURATION:") {
+            target = std.num.parse_f64(l[22..l.len()].trim()) ?? target
+        } else if l.starts_with("#EXT-X-ENDLIST") {
+            ended = true
+        } else if l == "#EXT-X-DISCONTINUITY" {
+            discontinuity = true
+        } else if l.starts_with("#EXT-X-MAP") {
+            unsupported = .Some("This stream uses fragmented MP4 video, which isn't supported yet.")
+        } else if l.starts_with("#EXT-X-KEY") && !l.contains("METHOD=NONE") {
+            unsupported = .Some("This stream is encrypted, so it can't be saved or played here.")
+        } else if l.starts_with("#EXTINF:") {
+            let rest = l[8..l.len()]
+            let comma = rest.find(",") catch { std.NotFound { .. } => rest.len() }
+            let duration = std.num.parse_f64(rest[0..comma].trim()) ?? target
+            if uri_after(lines, i) is .Some(uri) {
+                segments.push(Segment { seq, duration, uri: resolve(base, uri), discontinuity })
+                discontinuity = false
+            }
+            seq += 1
+        }
+    }
+    Playlist { target, segments, ended, unsupported }
+}

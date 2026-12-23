@@ -1,0 +1,117 @@
+namespace sbe
+
+priv fn live(from: u64, count: u64) -> sbe.hls.Playlist {
+    let segments: Vec<sbe.hls.Segment> = []
+    for i in 0..count { segments.push(sbe.hls.Segment { seq: from + i, duration: 2.0, uri: "s${from + i}" }) }
+    sbe.hls.Playlist { target: 2.0, segments, ended: false, unsupported: .None }
+}
+
+priv fn ready(mut t: Timeline) {
+    for e in mut t.entries { e.slot = .Ready }
+}
+
+test "overlapping playlists add each segment once" {
+    let t = Timeline {}
+    assert t.merge(live(100, 3)) == 3
+    assert t.merge(live(101, 3)) == 1
+    assert t.merge(live(101, 3)) == 0
+    assert t.entries.len() == 4 && t.end == 8.0
+}
+
+test "a position keeps pointing at the same video while the stream moves on" {
+    let t = Timeline {}
+    let _ = t.merge(live(100, 5))
+    let ix = t.at(5.0) ?? 99
+    let watching = t.entries[ix].uri.clone()
+    for i in 1..20u64 {
+        let _ = t.merge(live(100 + i, 5))
+        let _ = t.evict(44.0, 0)
+    }
+    assert t.first() > 0.0
+    let now = t.at(5.0) ?? 99
+    assert t.entries[now].uri == watching
+}
+
+test "the limit drops the oldest video only" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 10))
+    assert t.evict(12.0, 0) == [1u64, 2, 3, 4]
+    assert t.first() == 8.0 && t.end == 20.0
+    assert t.evict(12.0, 0).is_empty()
+}
+
+test "missed segments leave a hole in time and restart the clock" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 3))
+    let _ = t.merge(live(5, 2))
+    assert t.entries[3].start == 10.0 && t.entries[3].cut
+    assert t.stop_id(1) == 4
+    assert t.at(7.0) == .Some(3)
+}
+
+test "a restarted stream continues on the same timeline" {
+    let t = Timeline {}
+    let _ = t.merge(live(1000, 3))
+    assert t.merge(live(1, 2)) == 2
+    assert t.entries[3].start == 6.0 && t.entries[3].cut
+}
+
+test "a slightly old playlist is not mistaken for a restart" {
+    let t = Timeline {}
+    let _ = t.merge(live(100, 5))
+    assert t.merge(live(98, 5)) == 0
+}
+
+test "skipping forward always moves forward, and never past live" {
+    let t = Timeline {}
+    let p = live(0, 6)
+    for s in mut p.segments { s.duration = 10.0 }
+    let _ = t.merge(p)
+    assert t.aim(3.0, 8.0) == .Some(1)
+    assert t.aim(3.0, 500.0) == .Some(3)
+    assert t.aim(25.0, 15.0) == .Some(1)
+    assert t.aim(25.0, -40.0) == .Some(0)
+}
+
+test "what the viewer needs next is downloaded first" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 5))
+    assert t.take_wanted(3) == .Some(2)
+    assert t.take_wanted(3) == .Some(3)
+    assert t.take_wanted(3) == .Some(4)
+    assert t.take_wanted(3) == .Some(1)
+    assert t.take_wanted(3) == .Some(0)
+    assert t.take_wanted(3) == .None
+}
+
+test "a segment is retried, then given up so playback can pass it" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 3))
+    ready(mut t)
+    t.entries[1].slot = .Loading
+    assert t.loaded_until(0.0) == 2.0
+    for _ in 1..MAX_TRIES { assert !t.failed(2) }
+    assert t.failed(2)
+    assert t.loaded_until(0.0) == 6.0
+}
+
+test "a download that finishes after its segment was dropped is reported" {
+    let t = Timeline {}
+    let _ = t.merge(live(0, 10))
+    let _ = t.evict(10.0, 0)
+    assert !t.loaded(1, 5)
+    assert t.loaded(9, 5) && t.bytes() == 5
+}
+
+test "a recording is kept whole and fetched near the viewer" {
+    let t = Timeline {}
+    let p = live(0, 200)
+    p.ended = true
+    let _ = t.merge(p)
+    assert t.live_index() == .Some(0)
+    assert t.evict(60.0, 1).is_empty() && t.entries.len() == 200
+    let n: u64 = 0
+    while t.take_wanted(1) is .Some(_) { n += 1 }
+    assert n == 46
+    assert t.stop_id(1) == 201
+}
