@@ -1,6 +1,6 @@
-/// Runs the real app without showing a window and operates it from a script, for end-to-end tests:
+/// Operates the real app from a script, for end-to-end tests. There is no window without `--show`.
 ///
-///     stream-buffer --script script.txt
+///     stream-buffer --script script.txt [--show]
 ///
 /// Each line of the script is a time in seconds and a command:
 ///
@@ -78,7 +78,7 @@ pub fn Script.play(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>
 }
 
 fn send(mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>, line: sbe.Timeline, ev: ui.Input) {
-    scene.input_with(mut app, ev, sbe.view.draw) { mut a, move m, move c => a.handle(line, move m); move c }
+    scene.input_with(mut app, ev, sbe.view.draw) { mut a, move m, move c => sbe.respond(mut a, line, move m, move c) }
 }
 
 pub fn parse(text: str) -> Vec<Step> {
@@ -112,5 +112,5 @@ fn key_of(name: str) -> ui.KeyIn {
 fn state(a: sbe.App, ms: u64) -> str {
     let play = match a.play { .Nothing => "nothing", .Waiting { .. } => "waiting", .Running { .. } => "running", .Finished => "finished" }
     let stage = match a.stage { .Idle => "idle", .Finding => "finding", .Running => "running", .Failed { .. } => "failed" }
-    "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)} pos=${std.text.fmt_f64_fixed(a.pos, 2)} first=${std.text.fmt_f64_fixed(a.range.first, 1)} end=${std.text.fmt_f64_fixed(a.range.end, 1)} live=${a.range.at_live} paused=${a.paused} holding=${a.holding} play=$play stage=$stage bytes=${a.range.bytes} quality=${a.quality} stumbles=${a.stumbles} home=${a.home} field=${a.field}"
+    "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)} pos=${std.text.fmt_f64_fixed(a.pos, 2)} first=${std.text.fmt_f64_fixed(a.range.first, 1)} end=${std.text.fmt_f64_fixed(a.range.end, 1)} live=${a.range.at_live} paused=${a.paused} holding=${a.holding} play=$play stage=$stage saved=${std.text.fmt_f64_fixed(a.range.saved, 1)} bytes=${a.range.bytes} quality=${a.quality} stumbles=${a.stumbles} home=${a.home} full=${a.fullscreen} field=${a.field}"
 }

@@ -307,7 +307,7 @@ fn buttons(a: sbe.App, mut v: ui.View<sbe.Msg>) {
         if v.vp().w > 760.0 { v.text("saved", saved_text(a), v.style(type_style(13.0, ui.FACE_REGULAR, ON_VIDEO))) }
         if a.range.live && !a.range.ended { live_button(a, mut v) }
         if a.qualities.len() > 1 {
-            v.button_box("quality", a.quality, .Hug, .Fixed { pt: 30.0 }, v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: 7.0, hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), color: .Some(ink(TEXT)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center) }), .Open { menu: .Quality })
+            v.button_box("quality", a.quality, .Hug, .Fixed { pt: 30.0 }, v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.16)), pressed_bg: .Some(white(0.26)), color: .Some(ink(TEXT)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center) }), .Open { menu: .Quality })
         }
         icon(mut v, "full", "Full screen", if a.fullscreen { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, 15.0, .Fullscreen)
     }
@@ -324,7 +324,7 @@ pub fn time_text(a: sbe.App) -> str {
 }
 
 pub fn saved_text(a: sbe.App) -> str {
-    if a.range.live { "${clock(a.range.end - a.range.first)} saved, ${size_text(a.range.bytes)}  " } else { "" }
+    if a.range.live { "${clock(a.range.saved)} saved, ${size_text(a.range.bytes)}  " } else { "" }
 }
 
 fn live_button(a: sbe.App, mut v: ui.View<sbe.Msg>) {

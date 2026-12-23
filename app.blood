@@ -72,6 +72,8 @@ pub struct Range {
     at_live: bool = false
     live: bool = true
     ended: bool = false
+    /// Seconds on disk.
+    saved: f64 = 0.0
     bytes: u64 = 0
 }
 
@@ -230,12 +232,11 @@ pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
             if !a.muted && a.settings.volume == 0 { a.settings.volume = 50; a.acts.push(.Save) }
             a.acts.push(.Volume)
         }
-        .Fullscreen => a.fullscreen = !a.fullscreen
         .Open { menu } => a.menu = if a.menu == menu { .None } else { menu }
         .Keep { minutes } => { a.settings.keep_minutes = minutes; a.acts.push(.Save) }
         .Height { height } => { a.settings.max_height = height; a.menu = if a.menu is .Quality { .None } else { a.menu }; a.acts.push(.Save) }
         .SkipStep { seconds } => { a.settings.skip_seconds = seconds; a.acts.push(.Save) }
-        .Moved => ()
+        .Moved | .Fullscreen => ()
         .Dismiss => a.notice = .None
     }
 }
@@ -264,7 +265,7 @@ pub fn App.tick(mut a: App, t: Timeline, r: sbe.player.Report, now_ms: u64) {
         _ => ()
     }
     let edge = t.entries[t.live_index() ?? 0].start
-    a.range = Range { first: t.first(), end: t.end, edge, at_live: t.is_live(a.pos), live: t.live, ended: t.ended, bytes: t.bytes() }
+    a.range = Range { first: t.first(), end: t.end, edge, at_live: t.is_live(a.pos), live: t.live, ended: t.ended, saved: t.saved(), bytes: t.bytes() }
 }
 
 fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {

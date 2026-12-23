@@ -210,6 +210,13 @@ pub fn Timeline.evict(mut t: Timeline, max: f64, focus: u64) -> Vec<u64> {
     gone
 }
 
+/// Seconds of video on disk. A stream can offer hours to rewind to that were never downloaded.
+pub fn Timeline.saved(t: Timeline) -> f64 {
+    let n: f64 = 0.0
+    for e in t.entries { if e.slot is .Ready { n += e.duration } }
+    n
+}
+
 pub fn Timeline.bytes(t: Timeline) -> u64 {
     let n: u64 = 0
     for e in t.entries { n += e.bytes }

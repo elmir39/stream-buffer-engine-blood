@@ -9,9 +9,10 @@ const HEIGHT: f32 = 680.0
 pub fn main() -> u8 {
     provide { ui.WindowHost, sbe.player.Vlc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
-        if args.len() == 2 && args[0] == "--script" {
+        if args.len() >= 2 && args[0] == "--script" {
             let text = std.sys.Fs.read_text(args[1]) catch { _ => { std.sys.Stdio.eprintln("The script couldn't be read."); return 2 } }
-            return run(ui.SurfaceMode.Headless {}, sbe.drive.Script { steps: sbe.drive.parse(text) })
+            let shown = args.len() == 3 && args[2] == "--show"
+            return run(if shown { ui.SurfaceMode.Standard {} } else { ui.SurfaceMode.Headless {} }, sbe.drive.Script { steps: sbe.drive.parse(text) })
         }
         run(ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 540.0 }, sbe.drive.Script {})
     }
@@ -121,22 +122,36 @@ priv fn show(
         }
         if now_ms >= painted_ms + 200 {
             painted_ms = now_ms
+            app.fullscreen = fills_display(scene, sh)
             scene.invalidate()
         }
         let kind = scene.step_host_with(app, mut sh, sbe.view.draw)
         if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         let open = sh.poll_inputs_with(if report.state is .Playing { 4 } else { 16 }, mut into, mut scene, mut app, text, sbe.view.draw) { mut a, move msg, move cmds =>
-            let full = msg is .Fullscreen
-            std.sync.Shared.with_mutex(hub, |mut h| a.handle(h.line, move msg))
-            if full { cmds.fullscreen() }
-            move cmds
+            std.sync.Shared.with_mutex(hub, |mut h| respond(mut a, h.line, move msg, move cmds))
         }
         if !open || !go_on { break }
     }
     if script.failed { return 1 }
     if !saved { save_settings(settings_path, app.settings) catch { std.sys.IoError { .. } => () } }
     0
+}
+
+fn respond(mut app: App, line: Timeline, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Fullscreen { cmds.fullscreen() }
+    app.handle(line, move msg)
+    move cmds
+}
+
+/// The window can also enter and leave full screen through the system, so this looks at its size.
+fn fills_display(scene: ui.Scene<Msg>, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let .Some(d) = sh.window_display() else { return false }
+    let vp = scene.draft.vp()
+    // On a Mac with a notch, a full screen window stops below it, a few points lower than the notch itself.
+    let notch = d.safe_insets.lane(1)
+    let strip: f32 = if notch > 0.0 { notch + 8.0 } else { 1.0 }
+    vp.w >= d.frame.lane(2) - 1.0 && vp.h >= d.frame.lane(3) - strip
 }
 
 /// Copies what the screen shows about the download into the app.

@@ -103,7 +103,7 @@ test "a download that finishes after its segment was dropped is reported" {
     let _ = t.merge(live(0, 10))
     let _ = t.evict(10.0, 0)
     assert !t.loaded(1, 5)
-    assert t.loaded(9, 5) && t.bytes() == 5
+    assert t.loaded(9, 5) && t.bytes() == 5 && t.saved() == 2.0
 }
 
 test "a recording is kept whole and fetched near the viewer" {
