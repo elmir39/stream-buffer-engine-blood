@@ -1,10 +1,3 @@
-/* Plays saved MPEG-TS files with libVLC and hands decoded frames to the app.
- *
- * One player reads one unbroken run of files, <dir>/<id>.ts. It may only read ids below `until`,
- * which the app raises as downloads finish. While it waits for more it feeds VLC empty packets
- * instead of blocking, because VLC ignores pause while a read is blocked.
- *
- * libVLC is loaded at run time, so building needs no VLC headers. */
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -56,8 +49,8 @@ typedef struct {
     char dir[1024];
     uint64_t id;
     FILE *file;
-    atomic_uint_fast64_t until;
-    atomic_bool closed, quit;
+    atomic_uint_fast64_t feed;
+    atomic_bool quit;
     bool pause, hurry, hurrying;
     int volume;
     pthread_mutex_t lock;
@@ -65,6 +58,10 @@ typedef struct {
     unsigned w, h;
     uint64_t shown, taken;
 } Session;
+
+static uint64_t pack_feed(uint64_t until, bool closed) { return until << 1 | closed; }
+static uint64_t feed_until(uint64_t feed) { return feed >> 1; }
+static bool feed_closed(uint64_t feed) { return feed & 1; }
 
 static libvlc_instance_t *vlc;
 static Session *now;
@@ -78,7 +75,6 @@ static bool load_from(const char *core, const char *lib) {
     return true;
 }
 
-/* 1 when VLC was found and started. */
 uint32_t sbe_vlc_load(void) {
     if (vlc) return 1;
 #ifdef __APPLE__
@@ -93,15 +89,16 @@ uint32_t sbe_vlc_load(void) {
     return vlc != NULL;
 }
 
+/* While it waits for more it feeds VLC empty packets instead of blocking, because VLC ignores pause
+   while a read is blocked. */
 static ssize_t on_read(void *opaque, unsigned char *out, size_t size) {
     Session *s = opaque;
     for (;;) {
         if (atomic_load(&s->quit)) return -1;
         if (!s->file) {
-            /* `closed` is read first: the app sets `until` before it, so a closed run is complete. */
-            bool closed = atomic_load(&s->closed);
-            if (s->id >= atomic_load(&s->until)) {
-                if (closed) return 0;
+            uint64_t feed = atomic_load(&s->feed);
+            if (s->id >= feed_until(feed)) {
+                if (feed_closed(feed)) return 0;
                 usleep(10000);
                 size_t n = size / PACKET;
                 if (n > 5) n = 5;
@@ -180,12 +177,9 @@ void sbe_vlc_close(void) {
 }
 
 void sbe_vlc_feed(uint64_t until, uint32_t closed) {
-    if (!now) return;
-    atomic_store(&now->until, until);
-    if (closed) atomic_store(&now->closed, true);
+    if (now) atomic_store(&now->feed, pack_feed(until, closed));
 }
 
-/* 1 when playback of <dir>/<id>.ts began. Replaces whatever was playing. */
 uint32_t sbe_vlc_open(const char *dir, uint64_t id, uint64_t until, uint32_t closed, uint32_t pause, int32_t volume) {
     sbe_vlc_close();
     if (!sbe_vlc_load()) return 0;
@@ -194,8 +188,7 @@ uint32_t sbe_vlc_open(const char *dir, uint64_t id, uint64_t until, uint32_t clo
     pthread_mutex_init(&s->lock, NULL);
     snprintf(s->dir, sizeof s->dir, "%s", dir);
     s->id = id; s->pause = pause; s->volume = volume;
-    atomic_store(&s->until, until);
-    atomic_store(&s->closed, closed != 0);
+    atomic_store(&s->feed, pack_feed(until, closed));
     libvlc_media_t *media = libvlc_media_new_callbacks(vlc, NULL, on_read, on_seek, NULL, s);
     if (media) { s->player = libvlc_media_player_new_from_media(media); libvlc_media_release(media); }
     if (!s->player) { pthread_mutex_destroy(&s->lock); free(s); return 0; }
@@ -209,22 +202,20 @@ void sbe_vlc_pause(uint32_t on) { if (now) now->pause = on; }
 void sbe_vlc_hurry(uint32_t on) { if (now) now->hurry = on; }
 void sbe_vlc_volume(int32_t percent) { if (now) now->volume = percent; }
 
-/* Applies the wanted pause and volume, which VLC drops when asked too early, and returns the state.
- * A player opened paused still shows its first frame, silently. Sound alone has no frame to wait for. */
 uint32_t sbe_vlc_tick(void) {
     Session *s = now;
     if (!s) return NONE;
     int state = libvlc_media_player_get_state(s->player);
     pthread_mutex_lock(&s->lock);
-    bool visible = s->shown > 0;
+    bool first_frame_shown = s->shown > 0;
     pthread_mutex_unlock(&s->lock);
-    bool only_sound = !visible && s->pause && libvlc_media_player_get_time(s->player) > 300
+    bool only_sound = !first_frame_shown && s->pause && libvlc_media_player_get_time(s->player) > 300
         && libvlc_audio_get_track_count(s->player) > 0 && libvlc_video_get_track_count(s->player) <= 0;
     if (s->hurry != s->hurrying && state == VLC_PLAYING) {
         s->hurrying = s->hurry;
         libvlc_media_player_set_rate(s->player, s->hurry ? HURRY_RATE : 1.0f);
     }
-    if (s->pause && state == VLC_PLAYING && (visible || only_sound)) libvlc_media_player_set_pause(s->player, 1);
+    if (s->pause && state == VLC_PLAYING && (first_frame_shown || only_sound)) libvlc_media_player_set_pause(s->player, 1);
     if (!s->pause && state == VLC_PAUSED) libvlc_media_player_set_pause(s->player, 0);
     int volume = s->pause ? 0 : s->volume;
     if (libvlc_audio_get_volume(s->player) != volume) libvlc_audio_set_volume(s->player, volume);
@@ -247,8 +238,9 @@ uint64_t sbe_vlc_frames(void) {
     return n;
 }
 
-/* Copies out the newest frame and returns width << 32 | height, or 0 when there is no new one. */
-uint64_t sbe_vlc_take(uint8_t *out, size_t size) {
+static uint64_t pack_size(unsigned w, unsigned h) { return (uint64_t)w << 32 | h; }
+
+uint64_t sbe_vlc_take_frame(uint8_t *out, size_t size) {
     Session *s = now;
     if (!s) return 0;
     uint64_t got = 0;
@@ -257,7 +249,7 @@ uint64_t sbe_vlc_take(uint8_t *out, size_t size) {
     if (s->front && s->shown != s->taken && bytes <= size) {
         memcpy(out, s->front, bytes);
         s->taken = s->shown;
-        got = (uint64_t)s->w << 32 | s->h;
+        got = pack_size(s->w, s->h);
     }
     pthread_mutex_unlock(&s->lock);
     return got;

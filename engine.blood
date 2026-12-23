@@ -1,38 +1,26 @@
-/// Finds the stream behind a link and saves it to disk in the background.
-///
-/// All shared state is in one `Hub` behind a mutex. One task follows the playlist and is the only
-/// one that adds segments. A few others download files, each to its own name, so two tasks never
-/// write the same thing. Each new link gets a new `gen`; work for an older one is thrown away.
 namespace sbe.engine
 
 pub struct Hub {
-    /// Holds one folder of segment files per link.
     root: str
-    /// The yt-dlp program, if it's installed.
     yt_dlp: Option<str> = .None
     gen: u64 = 0
-    /// The newest `gen` that a task has started following.
     claimed: u64 = 0
     link: str = ""
     stage: sbe.Stage = .Idle
     title: str = ""
     qualities: Vec<sbe.hls.Variant> = []
-    /// Index into `qualities` of the one being saved.
     chosen: Option<u64> = .None
     playlist_trouble: Option<str> = .None
     download_trouble: Option<str> = .None
     failing_since_ms: Option<u64> = .None
     line: sbe.Timeline = sbe.Timeline {}
-    /// The three below are the viewer's side: where they are and what they asked for.
     focus: u64 = 0
     keep: f64 = 3600.0
     max_height: u64 = 0
-    /// Files being written now. Once `closing` is set, no new write starts.
     writing: u64 = 0
     closing: bool = false
 }
 
-/// The stream behind a link.
 pub struct Source { playlist: str, title: str }
 
 struct Job { gen: u64, link: str, yt_dlp: Option<str> }
@@ -41,15 +29,15 @@ struct Fetch { gen: u64, id: u64, uri: str, path: str }
 
 const MIB: u64 = 1024 * 1024
 const MAX_SEGMENT: u64 = 64 * MIB
-/// Failed playlist reads in a row before the viewer is told, and before the link is looked up again.
-const TROUBLE_AFTER: u64 = 3
-const LOOK_UP_AFTER: u64 = 6
+const TELL_AFTER_FAILURES: u64 = 3
+const RENEW_ADDRESS_AFTER_FAILURES: u64 = 6
 const TELL_AFTER_MS: u64 = 3000
 const GIVE_UP_MS: u64 = 15000
+const STOP_SAVING_WITHIN_MS: u64 = 2000
+const STOP_SAVING_CHECK_MS: u64 = 5
 
 pub fn Hub.folder(h: Hub) -> str { "${h.root}/${h.gen}" }
 
-/// Starts saving a new link in place of the current one.
 pub fn Hub.load(mut h: Hub, link: str) {
     h.gen += 1
     h.link = link.clone()
@@ -76,13 +64,11 @@ fn Hub.fail_if_video_never_came(mut h: Hub, now_ms: u64) {
     if never_came && h.download_trouble is .Some(why) { h.stage = .Failed { why: why.clone() } }
 }
 
-/// The tallest quality within the limit, or the smallest there is.
 pub fn pick(all: Vec<sbe.hls.Variant>, max_height: u64) -> u64 {
     if max_height == 0 { return 0 }
     all.find_index({ v => v.height <= max_height }) ?? all.len() - 1
 }
 
-/// Turns yt-dlp's complaint into one short sentence.
 pub fn explain(errors: str) -> str {
     let last = ""
     for l in errors.lines() { if l.starts_with("ERROR:") { last = l[6..l.len()].trim().clone() } }
@@ -103,13 +89,12 @@ pub fn find_yt_dlp() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     let places: Vec<str> = []
     for dir in (std.sys.Env.var("PATH") ?? "").split(":") { if !dir.is_empty() { places.push(dir.clone()) } }
     let home = std.sys.Env.var("HOME") ?? ""
-    // Apps opened from the Dock don't get the shell's PATH.
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "$home/.local/bin"] { places.push(dir.clone()) }
+    let not_on_path_when_opened_from_the_dock = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "$home/.local/bin"]
+    for dir in not_on_path_when_opened_from_the_dock { places.push(dir.clone()) }
     for dir in places { if std.sys.Fs.exists("$dir/yt-dlp") ?? false { return .Some("$dir/yt-dlp") } }
     .None
 }
 
-/// Reads what yt-dlp printed about a link.
 pub fn read_source(json: str) -> Option<Source> {
     try {
         let c = std.json.Cursor.new(json)
@@ -155,7 +140,6 @@ pub fn host_of(link: str) -> str {
     link[at + 3..end].clone()
 }
 
-/// Links to this computer or the home network may use addresses that are otherwise blocked.
 pub fn is_local(link: str) -> bool {
     let h = host_of(link)
     h.starts_with("127.") || h.starts_with("localhost") || h.starts_with("192.168.") || h.starts_with("10.")
@@ -167,7 +151,6 @@ fn request(url: str, max: u64) -> http.ClientRequest {
 
 const REFUSED: str = "The site refuses to send the video."
 
-/// The body and final address of a page, or why it couldn't be had.
 fn get(url: str, max: u64) -> Result<http.ClientResponse, str> needs { http.Client } {
     let r = http.execute_with_redirects(request(url, max), http.RedirectConfig {}) catch { e => return .Err(why(e)) }
     if r.status == 403 { return .Err(REFUSED) }
@@ -198,8 +181,7 @@ fn read_playlist(url: str) -> Result<(str, str), str> needs { http.Client } {
     }
 }
 
-/// Runs `f` on the hub if `gen` is still the current link. Returns false once it isn't.
-fn update(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64, f: |mut Hub| -> () from { f }) -> bool {
+fn update_if_current(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64, f: |mut Hub| -> () from { f }) -> bool {
     std.sync.Shared.with_mutex(hub, |mut h| {
         if h.gen != gen { return false }
         f(mut h)
@@ -216,7 +198,7 @@ fn rest_while_current(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64, 
     let left = ms
     while left > 0 {
         let step = std.num.min(left, 200)
-        if !nap(step) || !update(hub, gen, |mut _h| {}) { return false }
+        if !nap(step) || !update_if_current(hub, gen, |mut _h| {}) { return false }
         left -= step
     }
     true
@@ -224,7 +206,6 @@ fn rest_while_current(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64, 
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
-/// Waits for a link nobody is following yet, then follows it to its end. Runs until cancelled.
 pub fn follow_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
     loop {
         let job: Option<Job> = std.sync.Shared.with_mutex(hub, |mut h| {
@@ -245,27 +226,26 @@ pub fn follow_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.
 
 fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let gen = job.gen
-    let source = match look_up(job.link, job.yt_dlp, || update(hub, gen, |mut _h| {})) {
+    let source = match look_up(job.link, job.yt_dlp, || update_if_current(hub, gen, |mut _h| {})) {
         .Ok(s) => s
-        .Err(e) => { let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: e.clone() } }); return }
+        .Err(e) => { let _ = update_if_current(hub, gen, |mut h| { h.stage = .Failed { why: e.clone() } }); return }
     }
-    let _ = update(hub, gen, |mut h| { h.title = source.title.clone() })
+    let _ = update_if_current(hub, gen, |mut h| { h.title = source.title.clone() })
     let address = source.playlist.clone()
     let current: Option<u64> = .None
     let qualities: Vec<sbe.hls.Variant> = []
     let started = false
     let failures: u64 = 0
     loop {
-        // What the viewer wants can change at any time.
         let limit: u64 = 0
-        if !update(hub, gen, |mut h| { limit = h.max_height }) { return }
+        if !update_if_current(hub, gen, |mut h| { limit = h.max_height }) { return }
         if !qualities.is_empty() {
             let want = pick(qualities, limit)
             if current != .Some(want) {
                 let switching = current is .Some(_)
                 current = .Some(want)
                 address = qualities[want].uri.clone()
-                let _ = update(hub, gen, |mut h| { h.chosen = .Some(want); if switching { h.line.quality_changed() } })
+                let _ = update_if_current(hub, gen, |mut h| { h.chosen = .Some(want); if switching { h.line.quality_changed() } })
             }
         }
         let wait_ms: u64 = 1000
@@ -276,26 +256,26 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
                 if sbe.hls.is_master(text) {
                     qualities = sbe.hls.variants(text, url)
                     current = .None
-                    if !qualities.is_empty() && qualities[0].silent {
-                        let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: "This stream sends its sound separately, which isn't supported yet." } })
+                    if !qualities.is_empty() && qualities[0].sound_is_separate {
+                        let _ = update_if_current(hub, gen, |mut h| { h.stage = .Failed { why: "This stream sends its sound separately, which isn't supported yet." } })
                         return
                     }
                     if !qualities.is_empty() {
-                        let _ = update(hub, gen, |mut h| { h.qualities = qualities.clone() })
+                        let _ = update_if_current(hub, gen, |mut h| { h.qualities = qualities.clone() })
                         continue
                     }
                     problem = .Some("This link doesn't lead to a stream.")
                 } else {
                     let p = sbe.hls.media(text, url)
                     if p.unsupported is .Some(reason) {
-                        let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: reason.clone() } })
+                        let _ = update_if_current(hub, gen, |mut h| { h.stage = .Failed { why: reason.clone() } })
                         return
                     }
                     failures = 0
                     let added: u64 = 0
                     let dropped: Vec<u64> = []
                     let failed = false
-                    let alive = update(hub, gen, |mut h| {
+                    let alive = update_if_current(hub, gen, |mut h| {
                         added = h.line.merge(p, now_ms())
                         h.playlist_trouble = .None
                         if !h.line.entries.is_empty() { h.stage = .Running }
@@ -314,17 +294,16 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
         }
         if problem is .Some(e) {
             failures += 1
-            if !started && failures >= TROUBLE_AFTER {
-                let _ = update(hub, gen, |mut h| { h.stage = .Failed { why: e.clone() } })
+            if !started && failures >= TELL_AFTER_FAILURES {
+                let _ = update_if_current(hub, gen, |mut h| { h.stage = .Failed { why: e.clone() } })
                 return
             }
-            if failures >= TROUBLE_AFTER { let _ = update(hub, gen, |mut h| { h.playlist_trouble = .Some(e.clone()) }) }
-            // Stream addresses expire, so after a while the link is looked up afresh.
-            if started && failures % LOOK_UP_AFTER == 0 {
-                match look_up(job.link, job.yt_dlp, || update(hub, gen, |mut _h| {})) {
+            if failures >= TELL_AFTER_FAILURES { let _ = update_if_current(hub, gen, |mut h| { h.playlist_trouble = .Some(e.clone()) }) }
+            if started && failures % RENEW_ADDRESS_AFTER_FAILURES == 0 {
+                match look_up(job.link, job.yt_dlp, || update_if_current(hub, gen, |mut _h| {})) {
                     .Ok(s) => { address = s.playlist.clone(); qualities = []; current = .None }
                     .Err(reason) => if reason.contains("offline") {
-                        let _ = update(hub, gen, |mut h| { h.line.ended = true; h.playlist_trouble = .None })
+                        let _ = update_if_current(hub, gen, |mut h| { h.line.ended = true; h.playlist_trouble = .None })
                         keep_to_limit_until_replaced(hub, gen)
                         return
                     }
@@ -339,7 +318,7 @@ fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, job: Job) needs { http
 fn keep_to_limit_until_replaced(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     while rest_while_current(hub, gen, 400) {
         let dropped: Vec<u64> = []
-        let _ = update(hub, gen, |mut h| {
+        let _ = update_if_current(hub, gen, |mut h| {
             h.fail_if_video_never_came(now_ms())
             dropped = h.line.evict(h.keep, h.focus)
         })
@@ -353,7 +332,6 @@ fn remove_files(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64, ids: V
     for id in ids { std.sys.Fs.remove("$root/$gen/$id.ts") catch { std.sys.IoError { .. } => () } }
 }
 
-/// Downloads whatever the viewer needs next, one file at a time. Runs until cancelled.
 pub fn download_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
     loop {
         let (gen, link) = std.sync.Shared.with_mutex(hub, |mut h| (h.gen, h.link.clone()))
@@ -366,11 +344,10 @@ pub fn download_links(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { st
     }
 }
 
-/// Returns false when cancelled and true when the link changed.
 fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     loop {
         let next: Option<Fetch> = .None
-        let alive = update(hub, gen, |mut h| {
+        let alive = update_if_current(hub, gen, |mut h| {
             if h.stage is .Failed { .. } { return }
             if h.line.take_wanted(h.focus, h.keep, now_ms()) is .Some(ix) {
                 let id = h.line.entries[ix].id
@@ -386,28 +363,25 @@ fn download(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool ne
         let problem: Option<str> = .None
         match get(job.uri, MAX_SEGMENT) {
             .Err(e) => problem = .Some(e)
-            .Ok(r) => if !is_video(r.body.view_of()) { problem = .Some("The server didn't send any video.") } else {
+            .Ok(r) => if !could_be_video(r.body.view_of()) { problem = .Some("The server didn't send any video.") } else {
                 size = r.body.len()
                 if start_write(hub, gen) {
-                    save(job, move r.body) catch { std.sys.IoError { .. } => { size = 0; problem = .Some("The video couldn't be saved. Check that your disk isn't full.") } }
+                    save_if_folder_exists(job, move r.body) catch { std.sys.IoError { .. } => { size = 0; problem = .Some("The video couldn't be saved. Check that your disk isn't full.") } }
                     std.sync.Shared.with_mutex(hub, |mut h| { h.writing -= 1 })
                 } else { size = 0 }
             }
         }
         let kept = false
-        let _ = update(hub, gen, |mut h| {
-            // An old yt-dlp finds addresses that work for half a minute, for YouTube in particular.
+        let _ = update_if_current(hub, gen, |mut h| {
             let hint = problem == .Some(REFUSED) && !is_playlist_link(h.link)
             h.downloaded(if hint { .Some("$REFUSED Updating yt-dlp may help.") } else { problem }, now_ms())
             if size > 0 { kept = h.line.loaded(job.id, size, now_ms()) } else { h.line.failed(job.id, now_ms()) }
         })
-        // The link changed or the segment was dropped while it downloaded.
         if size > 0 && !kept { std.sys.Fs.remove(job.path) catch { std.sys.IoError { .. } => () } }
     }
 }
 
-/// Whether a download can be video. Portals and expired links answer with a web page instead.
-pub fn is_video(body: [u8]) -> bool {
+pub fn could_be_video(body: [u8]) -> bool {
     let i: u64 = 0
     while i < body.len() && body[i] <= 32 { i += 1 }
     i < body.len() && body[i] != '<' && body[i] != '{'
@@ -421,18 +395,14 @@ fn start_write(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, gen: u64) -> bool
     })
 }
 
-/// Stops saving and waits for the files being written, so that nothing appears in the folder after it
-/// is deleted. A disk that doesn't answer isn't waited for longer than two seconds.
 pub fn stop_saving(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.tasks.Tasks } {
-    for _ in 0..400 {
+    for _ in 0..STOP_SAVING_WITHIN_MS / STOP_SAVING_CHECK_MS {
         if std.sync.Shared.with_mutex(hub, |mut h| { h.closing = true; h.writing }) == 0 { return }
-        if !nap(5) { return }
+        if !nap(STOP_SAVING_CHECK_MS) { return }
     }
 }
 
-/// Writes under a temporary name first, so the player never sees half a file. It doesn't create the
-/// folder: a missing one means the app is quitting or moved on to another link.
-fn save(job: Fetch, move body: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn save_if_folder_exists(job: Fetch, move body: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write("${job.path}.part", body)?
     std.sys.Fs.rename("${job.path}.part", job.path)?
 }

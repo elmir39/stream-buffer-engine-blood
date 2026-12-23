@@ -1,37 +1,32 @@
-/// The folder that holds this run's video, and its removal.
-///
-/// Each run has a number `N`. It keeps `N.lock` locked while it lives, and its video is in `N`. The
-/// system lets go of the lock however the run ends, so a lock that is free marks files nobody needs.
 namespace sbe.storage
 
-/// Reserves a folder for this run and returns its lock, which has to stay open. Without one the app
-/// still works, but another copy could take its video for a leftover.
-pub fn claim(videos: str, name: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+pub struct Claim { lock: Option<std.os.Fd> }
+
+pub fn claim(videos: str, name: str) -> Claim needs { std.sys.Fs } {
     try {
         std.sys.Fs.make_dir_all(videos)?
         let fd = std.sys.Fs.open("$videos/$name.lock", .ReadWriteCreate)?
         std.sys.Fs.lock(fd, .Exclusive) catch { _ => () }
-        .Some(move fd)
-    } catch { std.sys.IoError { .. } => .None }
+        Claim { lock: .Some(move fd) }
+    } catch { std.sys.IoError { .. } => Claim { lock: .None } }
 }
 
-/// Deletes a folder. A download that is ending can add or take away a file meanwhile, which makes the
-/// first try stop early.
+pub fn Claim.release(move c: Claim) needs { std.sys.Fs } { if move c.lock is .Some(fd) { std.sys.close_quiet(move fd) } }
+
+const TRIES_WHILE_A_DOWNLOAD_ENDS: u64 = 3
+
 pub fn discard(folder: str) needs { std.sys.Fs } {
-    for _ in 0..3 {
+    for _ in 0..TRIES_WHILE_A_DOWNLOAD_ENDS {
         std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => () }
         if !(std.sys.Fs.exists(folder) ?? true) { return }
     }
 }
 
-/// Deletes everything a run left behind. The lock file goes last, so a cleanup that is cut short is
-/// finished by the next one.
 pub fn clear(videos: str, name: str) needs { std.sys.Fs } {
     discard("$videos/$name")
     std.sys.Fs.remove("$videos/$name.lock") catch { std.sys.IoError { .. } => () }
 }
 
-/// Clears up after runs that ended without doing it themselves.
 pub fn sweep(videos: str) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(videos) catch { std.sys.IoError { .. } => return }
     for e in entries {

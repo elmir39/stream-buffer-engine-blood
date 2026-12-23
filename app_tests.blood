@@ -2,8 +2,6 @@ namespace sbe
 
 priv struct Rig { app: App, line: Timeline, ms: u64 = 1000, seq: u64 = 0, opened: Vec<u64> = [], playing: sbe.player.Report = sbe.player.Report {}, base: f64 = 0.0, paused: bool = false, hurry: bool = false, slow_start: u64 = 0, ready_ms: u64 = 0, feed: Feed = Feed { until: 0, end: 0.0, closed: false } }
 
-/// A pretend stream and a pretend player that behaves like the real one: it plays only what it was
-/// fed, only when it isn't paused.
 priv fn rig() -> Rig {
     let r = Rig { app: App.new(Settings {}), line: Timeline {} }
     r.app.handle(r.line, .WatchThis { link: "https://kick.com/someone" })
@@ -43,7 +41,6 @@ priv fn Rig.act(mut r: Rig) {
     r.app.acts = []
 }
 
-/// Runs for `ms` milliseconds, with the player keeping up.
 priv fn Rig.step(mut r: Rig, ms: u64) {
     for _ in 0..ms / 50 {
         r.ms += 50
@@ -55,7 +52,6 @@ priv fn Rig.step(mut r: Rig, ms: u64) {
     }
 }
 
-/// Runs live: a new two-second segment every two seconds.
 priv fn Rig.live(mut r: Rig, seconds: u64) {
     for _ in 0..seconds / 2 { r.arrive(1); r.step(2000); let _ = r.line.evict(r.app.settings.keep_seconds(), r.app.focus(r.line)) }
 }
@@ -149,7 +145,7 @@ test "the delay is the same again after the player had to be reopened" {
     let r = rig()
     r.live(10)
     let behind = r.ms.to_f64() / 1000.0 - r.app.pos
-    r.line.cut_next = true
+    r.line.next_needs_new_player = true
     r.slow_start = 600
     r.live(30)
     assert r.opened.len() == 2
@@ -220,7 +216,7 @@ test "a pause longer than the limit keeps the oldest video left and says so once
 
 test "a stream restart is stepped over" {
     let r = rig()
-    r.line.cut_next = true
+    r.line.next_needs_new_player = true
     r.live(20)
     assert r.opened.len() == 2
     assert near(r.app.pos, 26.0)

@@ -1,15 +1,12 @@
-/// Reads HLS playlists. Pure text in, plain data out.
 namespace sbe.hls
 
-/// One quality listed in a master playlist.
 @derive(Eq, Show)
 pub struct Variant {
     height: u64
     fps: u64
     bandwidth: u64
     uri: str
-    /// It has no sound of its own; that is in another playlist, which this app doesn't read.
-    silent: bool = false
+    sound_is_separate: bool = false
 }
 
 @derive(Eq, Show)
@@ -19,7 +16,6 @@ pub struct Playlist {
     target: f64
     segments: Vec<Segment>
     ended: bool
-    /// Why this app can't play the stream, if it can't.
     unsupported: Option<str>
 }
 
@@ -32,7 +28,6 @@ fn scheme_end(url: str) -> Option<u64> {
     .Some(at + 3)
 }
 
-/// `uri` as an absolute URL, read from a playlist at `base`.
 pub fn resolve(base: str, uri: str) -> str {
     if uri.starts_with("http://") || uri.starts_with("https://") { return uri.clone() }
     let .Some(host_at) = scheme_end(base) else { return uri.clone() }
@@ -43,7 +38,6 @@ pub fn resolve(base: str, uri: str) -> str {
     let host_end = base.find_from("/", host_at) catch { std.NotFound { .. } => base.len() }
     let origin = base[0..host_end]
     if uri.starts_with("/") { return "$origin$uri" }
-    // A query can contain slashes, so the folder is worked out from the path alone.
     let path_end = base.find_from("?", host_at) catch { std.NotFound { .. } => base.len() }
     let cut = host_end
     for i in host_end..path_end { if base.byte(i) == '/' { cut = i } }
@@ -51,7 +45,6 @@ pub fn resolve(base: str, uri: str) -> str {
     "$folder/$uri"
 }
 
-/// The value of attribute `name` in a tag line. Quoted values may contain commas.
 fn attribute(line: str, name: str) -> Option<str> {
     let at: u64 = line.find(":") catch { std.NotFound { .. } => return .None }
     at += 1
@@ -75,7 +68,6 @@ fn number(text: str) -> u64 {
     std.num.parse_u64(text[0..end]) ?? 0
 }
 
-/// The first line after `i` that is not blank and not a tag.
 fn uri_after(lines: Vec<str>, i: u64) -> Option<str> {
     for j in i + 1..lines.len() {
         let l = lines[j].trim()
@@ -85,8 +77,6 @@ fn uri_after(lines: Vec<str>, i: u64) -> Option<str> {
     .None
 }
 
-/// The qualities in a master playlist, best first. Audio-only entries are left out when there is video,
-/// and silent ones when others have sound.
 pub fn variants(text: str, base: str) -> Vec<Variant> {
     let lines = text.lines()
     let out: Vec<Variant> = []
@@ -102,11 +92,11 @@ pub fn variants(text: str, base: str) -> Vec<Variant> {
         let height = if x < size.len() { number(size[x + 1..size.len()]) } else { 0 }
         let fps = std.f64.round(std.num.parse_f64(attribute(lines[i], "FRAME-RATE") ?? "0") ?? 0.0).to_u64()
         let sound = attribute(lines[i], "AUDIO")
-        let silent = apart.find_index({ g => sound == .Some(g.clone()) }) is .Some(_)
-        out.push(Variant { height, fps, bandwidth: number(attribute(lines[i], "BANDWIDTH") ?? "0"), uri: resolve(base, uri), silent })
+        let sound_is_separate = apart.find_index({ g => sound == .Some(g.clone()) }) is .Some(_)
+        out.push(Variant { height, fps, bandwidth: number(attribute(lines[i], "BANDWIDTH") ?? "0"), uri: resolve(base, uri), sound_is_separate })
     }
     if out.find_index({ v => v.height > 0 }) is .Some(_) { out.retain({ v => v.height > 0 }) }
-    if out.find_index({ v => !v.silent }) is .Some(_) { out.retain({ v => !v.silent }) }
+    if out.find_index({ v => !v.sound_is_separate }) is .Some(_) { out.retain({ v => !v.sound_is_separate }) }
     out.sort_by({ (a: Variant, b: Variant) -> std.Ordering => b.bandwidth.cmp(a.bandwidth) })
     out
 }

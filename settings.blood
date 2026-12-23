@@ -1,16 +1,11 @@
-/// What the user can change, and where it is kept.
 namespace sbe
 
 @derive(std.Json, Eq, Show)
 pub struct Settings {
-    /// How much video to keep, in minutes. 0 keeps everything.
     keep_minutes: u64 = 60
-    /// The tallest video to pick. 0 picks the best there is.
     max_height: u64 = 0
-    /// Seconds the arrow keys and skip buttons jump.
     skip_seconds: u64 = 10
     volume: u64 = 80
-    /// Links watched before, newest first.
     recent: Vec<str> = []
 }
 
@@ -20,16 +15,14 @@ pub const HEIGHT_CHOICES: [u64; 5] = [0, 1080, 720, 480, 360]
 pub const HEIGHT_LABELS: [str; 5] = ["Best", "1080p", "720p", "480p", "360p"]
 pub const SKIP_CHOICES: [u64; 4] = [5, 10, 15, 30]
 pub const SKIP_LABELS: [str; 4] = ["5 s", "10 s", "15 s", "30 s"]
-/// The most the viewer can type in for each. A week of video, and ten minutes.
-pub const MAX_KEEP: u64 = 10080
-pub const MAX_SKIP: u64 = 600
+pub const MAX_KEEP_MINUTES: u64 = 10080
+pub const MAX_SKIP_SECONDS: u64 = 600
 const MAX_RECENT: u64 = 5
 
-/// Brings hand-edited values back into range.
 fn Settings.checked(move s: Settings) -> Settings {
     s.volume = std.num.min(s.volume, 100)
-    s.keep_minutes = std.num.min(s.keep_minutes, MAX_KEEP)
-    s.skip_seconds = std.num.min(std.num.max(s.skip_seconds, 1), MAX_SKIP)
+    s.keep_minutes = std.num.min(s.keep_minutes, MAX_KEEP_MINUTES)
+    s.skip_seconds = std.num.min(std.num.max(s.skip_seconds, 1), MAX_SKIP_SECONDS)
     s.recent.truncate(MAX_RECENT)
     move s
 }
@@ -46,7 +39,6 @@ pub fn Settings.remember(mut s: Settings, link: str) {
     s.recent = all
 }
 
-/// Where the app keeps its files. `STREAM_BUFFER_HOME` puts everything in one folder of your choice.
 pub struct Places { settings: str, videos: str }
 
 pub fn places() -> Places needs { std.sys.Env } {
@@ -60,7 +52,6 @@ pub fn places() -> Places needs { std.sys.Env } {
     Places { settings: "$home/.config/stream-buffer/settings.json", videos: "$home/.cache/stream-buffer" }
 }
 
-/// Unreadable or damaged settings fall back to the defaults instead of stopping the app.
 pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path) catch { _ => return Settings {} }
     let s = std.json.decode<Settings>(text) catch { _ => return Settings {} }

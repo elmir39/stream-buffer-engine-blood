@@ -1,28 +1,20 @@
-/// The app's state and rules, with no window, player or network. Messages from the screen and a
-/// regular `tick` change the state and queue `Act`s, which the main loop carries out.
 namespace sbe
 
 pub enum Stage {
     Idle
-    /// Looking up the stream behind the link.
     Finding
     Running
     Failed { why: str }
 }
 
-/// What the player is meant to be doing.
 @derive(Copy, Eq, Show)
 pub enum Play {
     Nothing
-    /// Starts at segment `id` once enough is saved. `show` is false when the viewer is paused and
-    /// their place was dropped: the old picture stays until they press play.
-    Waiting { id: u64, show: bool }
-    /// Playing the run that began with segment `id`, which starts at `base`.
+    Waiting { id: u64, open_while_paused: bool }
     Running { id: u64, base: f64 }
     Finished
 }
 
-/// Something for the main loop to do.
 @derive(Eq, Show)
 pub enum Act {
     Load { link: str }
@@ -38,7 +30,6 @@ pub enum Act {
 @derive(Copy, Eq, Show)
 pub enum Menu { None, Settings, Quality }
 
-/// The settings that take a number of the viewer's own.
 @derive(Copy, Eq, Show)
 pub enum Own { Keep, Skip }
 
@@ -50,7 +41,6 @@ pub enum Msg {
     Home
     Return
     Toggle
-    /// A click on the video. The second click of a double click takes back what the first one did.
     Click { twice: bool }
     Skip { forward: bool }
     Scrub { at: f64, done: bool }
@@ -66,8 +56,6 @@ pub enum Msg {
     Keep { minutes: u64 }
     Height { height: u64 }
     SkipStep { seconds: u64 }
-    /// Typing a number of one's own. It counts only once it is applied: on the way to 45 the field
-    /// says 4, and a limit of 4 minutes would delete video.
     Type { own: Own, text: str }
     Apply
     Discard
@@ -75,17 +63,14 @@ pub enum Msg {
     Dismiss
 }
 
-/// The saved range as the screen shows it. Times are seconds on the stream's timeline.
 @derive(Copy, Eq, Show)
 pub struct Range {
     first: f64 = 0.0
     end: f64 = 0.0
-    /// Where "Go live" lands.
     edge: f64 = 0.0
     at_live: bool = false
     live: bool = true
     ended: bool = false
-    /// Seconds on disk.
     saved: f64 = 0.0
     bytes: u64 = 0
 }
@@ -95,7 +80,6 @@ pub struct App {
     field: str = ""
     home: bool = true
     menu: Menu = .None
-    /// What is typed but not applied yet.
     keep_draft: Option<str> = .None
     skip_draft: Option<str> = .None
     stage: Stage = .Idle
@@ -103,13 +87,10 @@ pub struct App {
     title: str = ""
     qualities: Vec<sbe.hls.Variant> = []
     quality: str = ""
-    /// Trouble the downloader is working through, such as a lost connection.
     trouble: Option<str> = .None
-    /// VLC is missing or wouldn't start.
     no_player: bool = false
     play: Play = .Nothing
     paused: bool = false
-    /// Playback is waiting for more video to be saved.
     holding: bool = false
     pos: f64 = 0.0
     range: Range = Range {}
@@ -121,7 +102,6 @@ pub struct App {
     notice: Option<str> = .None
     notice_ms: u64 = 0
     now_ms: u64 = 0
-    /// When the pointer or a key was last used, for hiding the controls.
     used_ms: u64 = 0
     acts: Vec<Act> = []
     told_feed: Option<Feed> = .None
@@ -140,26 +120,20 @@ pub struct App {
     frame_h: f32 = 9.0
 }
 
-/// Playback pauses when less than this is left, so the player never runs dry.
-const HOLD_BELOW: f64 = 1.0
-/// and goes on once this much is saved.
-const HOLD_UNTIL: f64 = 2.5
+const HOLD_BELOW_S: f64 = 1.0
+const HOLD_UNTIL_S: f64 = 2.5
 const STUCK_MS: u64 = 5000
 const CLOCK_LEAP_S: f64 = 3.0
 const LAG_SLACK_S: f64 = 0.05
 const LAG_BEYOND_REPAIR_S: f64 = 15.0
-/// A player that got this far, in seconds, is working again.
-const HEALTHY_AFTER: f64 = 8.0
+const HEALTHY_AFTER_S: f64 = 8.0
 const HIDE_MS: u64 = 2800
 const NOTICE_MS: u64 = 6000
-/// How many segments past the oldest one to land on when the viewer's place was dropped. Landing
-/// on the oldest itself would lose the place again right away.
-const EVICT_MARGIN: u64 = 3
+const SEGMENTS_CLEAR_OF_THE_NEXT_EVICTION: u64 = 3
 const PLACE_DELETED: str = "The saved video reached its limit while you were paused, so the oldest part was deleted."
 
 pub fn App.new(move settings: Settings) -> App { App { settings: move settings } }
 
-/// The link as the app will use it, or nothing if it isn't one.
 pub fn clean_link(text: str) -> Option<str> {
     let t = text.trim()
     if t.is_empty() || t.contains(" ") || t.contains("\n") { return .None }
@@ -225,16 +199,15 @@ fn App.come_back(mut a: App) {
     if a.stage is .Idle { return }
     a.home = false
     a.paused = false
-    let place_deleted_while_away = a.play is .Waiting { show: false, .. }
+    let place_deleted_while_away = a.play is .Waiting { open_while_paused: false, .. }
     if place_deleted_while_away { a.say(PLACE_DELETED) }
 }
 
-/// Moves the viewer to segment `ix`.
-fn App.jump(mut a: App, t: Timeline, ix: u64, show: bool) {
+fn App.jump(mut a: App, t: Timeline, ix: u64, open_while_paused: bool) {
     a.clock_lag_s = .None
     a.clock_lag_goal_s = .None
     a.last_run_ended_at = .None
-    a.play = .Waiting { id: t.entries[ix].id, show }
+    a.play = .Waiting { id: t.entries[ix].id, open_while_paused }
     a.pos = t.entries[ix].start
     a.holding = false
     a.told_feed = .None
@@ -246,9 +219,7 @@ pub fn App.seek(mut a: App, t: Timeline, to: f64) {
     a.jump(t, ix, true)
 }
 
-/// Handles a message. `t` is the timeline as it is now.
 pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
-    // The screen fades back in for anything the viewer does.
     a.used_ms = a.now_ms
     let started = !(a.play is .Nothing)
     match move msg {
@@ -308,16 +279,14 @@ pub fn App.handle(mut a: App, t: Timeline, move msg: Msg) {
     }
 }
 
-/// The number typed, if it is one this setting can have.
 pub fn own_number(text: str, max: u64) -> Option<u64> {
     let n = std.num.parse_u64(text) ?? 0
     if n >= 1 && n <= max { .Some(n) } else { .None }
 }
 
-/// Puts typed numbers into effect. One that can't be used stays in its field with a hint.
 fn App.apply_drafts(mut a: App) {
-    if a.keep_draft is .Some(text) && own_number(text, MAX_KEEP) is .Some(n) { a.settings.keep_minutes = n; a.keep_draft = .None; a.acts.push(.Save) }
-    if a.skip_draft is .Some(text) && own_number(text, MAX_SKIP) is .Some(n) { a.settings.skip_seconds = n; a.skip_draft = .None; a.acts.push(.Save) }
+    if a.keep_draft is .Some(text) && own_number(text, MAX_KEEP_MINUTES) is .Some(n) { a.settings.keep_minutes = n; a.keep_draft = .None; a.acts.push(.Save) }
+    if a.skip_draft is .Some(text) && own_number(text, MAX_SKIP_SECONDS) is .Some(n) { a.settings.skip_seconds = n; a.skip_draft = .None; a.acts.push(.Save) }
 }
 
 fn App.drop_drafts(mut a: App) { a.keep_draft = .None; a.skip_draft = .None }
@@ -329,10 +298,8 @@ fn App.set_volume(mut a: App, percent: u64) {
     a.acts.push(.Save)
 }
 
-/// Advances playback. Called many times a second with the player's latest report.
 pub fn App.tick(mut a: App, t: Timeline, r: sbe.player.Report, now_ms: u64) {
     a.now_ms = now_ms
-    // Someone who paused and walked away should still find the message when they come back.
     let away = a.paused && !a.home
     if a.notice is .Some(_) && !away && now_ms >= a.notice_ms + NOTICE_MS { a.notice = .None }
     if t.entries.is_empty() { return }
@@ -342,14 +309,14 @@ pub fn App.tick(mut a: App, t: Timeline, r: sbe.player.Report, now_ms: u64) {
     }
     match a.play {
         .Running { id, base } => a.run(t, r, id, base)
-        .Waiting { id, show } => a.wait(t, id, show)
+        .Waiting { id, open_while_paused } => a.wait(t, id, open_while_paused)
         _ => ()
     }
     let edge = t.entries[t.live_index() ?? 0].start
     a.range = Range { first: t.first(), end: t.end, edge, at_live: t.is_live(a.pos), live: !t.recording, ended: t.ended, saved: t.saved(), bytes: t.bytes() }
 }
 
-fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {
+fn App.wait(mut a: App, t: Timeline, id: u64, open_while_paused: bool) {
     if id >= t.next_id {
         if t.ended { a.play = .Finished; a.pos = t.end; a.holding = false } else { a.holding = true }
         return
@@ -362,13 +329,13 @@ fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {
     let ix = at ?? 0
     a.pos = t.entries[ix].start
     if t.entries[ix].slot is .Lost {
-        a.play = .Waiting { id: id + 1, show }
+        a.play = .Waiting { id: id + 1, open_while_paused }
         return
     }
     let feed = t.feed(ix)
-    let enough = feed.until > id && (feed.closed || feed.end - a.pos >= HOLD_UNTIL)
+    let enough = feed.until > id && (feed.closed || feed.end - a.pos >= HOLD_UNTIL_S)
     a.holding = !enough
-    if !enough || (a.paused && !show) { return }
+    if !enough || (a.paused && !open_while_paused) { return }
     a.play = .Running { id, base: a.pos }
     a.told_feed = .Some(feed)
     a.told_pause = a.paused
@@ -380,10 +347,9 @@ fn App.wait(mut a: App, t: Timeline, id: u64, show: bool) {
     a.acts.push(.Open { id, feed, pause: a.paused })
 }
 
-/// The viewer's place was deleted to stay within the limit.
 fn App.dropped(mut a: App, t: Timeline) {
-    let ix = std.num.min(EVICT_MARGIN, t.live_index() ?? 0)
-    if !(a.play is .Waiting { show: false, .. }) {
+    let ix = std.num.min(SEGMENTS_CLEAR_OF_THE_NEXT_EVICTION, t.live_index() ?? 0)
+    if !(a.play is .Waiting { open_while_paused: false, .. }) {
         a.say(if a.paused { PLACE_DELETED } else { "The saved video reached its limit, so you moved ahead to the oldest part that's left." })
     }
     a.jump(t, ix, !a.paused)
@@ -393,13 +359,13 @@ fn App.run(mut a: App, t: Timeline, r: sbe.player.Report, id: u64, base: f64) {
     if r.state is .None { return }
     if r.state is .Failed { a.stumble(t); return }
     let moved = r.at != a.seen_at
-    if a.seen_at > 0.0 && r.at - a.seen_at > since(a.now_ms, a.seen_ms).to_f64() / 1000.0 + CLOCK_LEAP_S { a.leapt(t, id); return }
+    if a.seen_at > 0.0 && r.at - a.seen_at > since(a.now_ms, a.seen_ms).to_f64() / 1000.0 + CLOCK_LEAP_S { a.reopen_past_clock_leap(t, id); return }
     a.pos = std.num.max(a.pos, base + r.at)
     if a.pos < t.first() - 0.5 { a.dropped(t); return }
-    // The player never reads backwards, so the run is measured from where the viewer is.
-    let ix = std.num.max(t.at(a.pos) ?? 0, t.find(id) ?? 0)
-    let feed = t.feed(ix)
-    if feed.until > t.entries[ix].id && a.told_feed != .Some(feed) {
+    let opened_ix = t.find(id) ?? 0
+    let viewer_ix = std.num.max(t.at(a.pos) ?? 0, opened_ix)
+    let feed = t.feed(viewer_ix)
+    if feed.until > t.entries[viewer_ix].id && a.told_feed != .Some(feed) {
         a.told_feed = .Some(feed)
         a.acts.push(.Feed { feed })
     }
@@ -410,33 +376,31 @@ fn App.run(mut a: App, t: Timeline, r: sbe.player.Report, id: u64, base: f64) {
             a.pos = known.end
             a.last_run_ended_at = .Some(a.pos)
             a.clock_lag_goal_s = a.usual_lag()
-            a.play = .Waiting { id: known.until, show: true }
+            a.play = .Waiting { id: known.until, open_while_paused: true }
             a.told_feed = .None
         } else { a.stumble(t) }
         return
     }
     let left = known.end - a.pos
-    if known.closed || left >= HOLD_UNTIL { a.holding = false } else if left < HOLD_BELOW { a.holding = true }
+    if known.closed || left >= HOLD_UNTIL_S { a.holding = false } else if left < HOLD_BELOW_S { a.holding = true }
     let pause = a.paused || a.holding
     if pause != a.told_pause {
         a.told_pause = pause
         a.acts.push(.Pause { on: pause })
     }
-    a.keep_lag(moved, pause)
-    if r.at > HEALTHY_AFTER { a.stumbles = 0 }
+    a.win_back_time_lost_reopening(moved, pause)
+    if r.at > HEALTHY_AFTER_S { a.stumbles = 0 }
     if pause || r.at != a.seen_at {
         a.seen_at = r.at
         a.seen_ms = a.now_ms
-    } else if a.now_ms >= a.seen_ms + STUCK_MS + (t.longest_standstill_s(ix) * 1000.0).to_u64() {
+    } else if a.now_ms >= a.seen_ms + STUCK_MS + (t.longest_standstill_s(viewer_ix) * 1000.0).to_u64() {
         a.stumble(t)
     }
 }
 
 fn App.usual_lag(a: App) -> Option<f64> { if a.clock_lag_goal_s is .Some(_) { a.clock_lag_goal_s } else { a.clock_lag_s } }
 
-/// Reopening the player takes about half a second, which would add up over ad breaks and quality
-/// changes. So playback hurries a little until the viewer is as far behind the clock as before.
-fn App.keep_lag(mut a: App, moved: bool, pause: bool) {
+fn App.win_back_time_lost_reopening(mut a: App, moved: bool, pause: bool) {
     if pause { a.clock_lag_s = .None; a.clock_lag_goal_s = .None } else if moved {
         let lag = a.now_ms.to_f64() / 1000.0 - a.pos
         a.clock_lag_s = .Some(lag)
@@ -449,21 +413,19 @@ fn App.keep_lag(mut a: App, moved: bool, pause: bool) {
     }
 }
 
-/// The video clock jumped, so the player's time says nothing about the viewer's place any more. Clocks
-/// jump between segments: the player is reopened at the nearest boundary, but not where it began.
-fn App.leapt(mut a: App, t: Timeline, id: u64) {
+fn App.reopen_past_clock_leap(mut a: App, t: Timeline, id: u64) {
     let ix = t.at(a.pos) ?? 0
     let e = t.entries[ix]
-    let next = if a.pos - e.start < e.duration * 0.5 { e.id } else { e.id + 1 }
+    let nearest_boundary = if a.pos - e.start < e.duration * 0.5 { e.id } else { e.id + 1 }
+    let after_this_run_began = id + 1
     a.clock_lag_goal_s = a.usual_lag()
-    a.play = .Waiting { id: std.num.max(next, id + 1), show: true }
+    a.play = .Waiting { id: std.num.max(nearest_boundary, after_this_run_began), open_while_paused: true }
     a.told_feed = .None
     a.acts.push(.Close)
 }
 
 fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
 
-/// The player broke. It is reopened in the same place, and past it if that keeps failing.
 fn App.stumble(mut a: App, t: Timeline) {
     a.stumbles += 1
     let ix = t.at(a.pos) ?? 0
@@ -473,7 +435,6 @@ fn App.stumble(mut a: App, t: Timeline) {
     a.clock_lag_goal_s = goal
 }
 
-/// The segment downloads should be planned around.
 pub fn App.focus(a: App, t: Timeline) -> u64 {
     match a.play {
         .Waiting { id, .. } => id

@@ -1,4 +1,3 @@
-/// The video player: a thin, typed cover over `vlc.c`.
 namespace sbe.player
 
 extern service Vlc {
@@ -11,22 +10,19 @@ extern service Vlc {
     fn tick() -> u32 = "sbe_vlc_tick"
     fn time() -> i64 = "sbe_vlc_time"
     fn frames() -> u64 = "sbe_vlc_frames"
-    fn take(mut out: [u8]) -> u64 = "sbe_vlc_take"
+    fn take_frame(mut out: [u8]) -> u64 = "sbe_vlc_take_frame"
     fn close() = "sbe_vlc_close"
 }
 
-/// The largest frame `take` returns.
 pub const MAX_W: u64 = 1920
 pub const MAX_H: u64 = 1080
 
 @derive(Copy, Eq, Show)
 pub enum State { None, Opening, Playing, Paused, Ended, Failed }
 
-/// What the player is doing right now.
 @derive(Copy, Eq, Show)
 pub struct Report {
     state: State = .None
-    /// Time played since the segment it was opened at, in seconds.
     at: f64 = 0.0
     frames: u64 = 0
 }

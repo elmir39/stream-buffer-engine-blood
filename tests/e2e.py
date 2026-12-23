@@ -1,10 +1,3 @@
-"""Runs the built app against a pretend live stream, all scenarios at once.
-
-    python3 tests/e2e.py [folder for screenshots] [scenario ...]
-
-The app runs without a window or sound, but it is the real program: real downloads, real VLC,
-real clicks on the real screen. Takes about 40 seconds.
-"""
 import contextlib, json, os, re, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import live_server
@@ -14,13 +7,14 @@ WATCH = "root/home/card/entry/watch"
 BAR = "root/below/bar"
 OPEN = "0.5 click root/home/card/entry/link\n0.6 type {url}\n0.7 click " + WATCH + "\n"
 
+KEY_TO_PAUSE_S = 0.5
+
 
 def near(a, b, by=0.6): return abs(a - b) <= by
 
 
 def pause(s):
-    # Space is pressed 0.1 s after the first of these, and the player needs a moment to stop.
-    assert near(s[8]["pos"], s[9]["pos"], 0.5), "was slow to pause"
+    assert near(s[8]["pos"], s[9]["pos"], KEY_TO_PAUSE_S), "was slow to pause"
     assert near(s[9]["pos"], s[18]["pos"], 0.05), "moved while paused"
     assert near(s[22]["pos"], s[18]["pos"] + 3.9), "didn't go on from the same moment"
     assert s[9]["paused"] and not s[22]["live"] and s[25]["live"], "live state is wrong"
@@ -76,8 +70,7 @@ def own(s):
     assert near(s[9]["pos"] - s[10]["pos"], 7 - 1, 2.1), "the typed step wasn't used"
 
 
-# What settings.json should hold afterwards: the limit in minutes and the skip step in seconds.
-SAVED = {"keys": (30, 5), "own": (45, 7)}
+SAVED = {"keys": {"keep_minutes": 30, "skip_seconds": 5}, "own": {"keep_minutes": 45, "skip_seconds": 7}}
 
 SCENARIOS = {
     "pause": (pause, "live", {}, OPEN + """
@@ -124,7 +117,6 @@ def parse(text):
 
 @contextlib.contextmanager
 def silent_home(settings={}):
-    """A folder for one run of the app, with the sound off. The pretend stream has a steady tone."""
     with tempfile.TemporaryDirectory() as home:
         json.dump({"volume": 0, **settings}, open(f"{home}/settings.json", "w"))
         yield home
@@ -147,7 +139,7 @@ def run(name, port, shots, results):
             check(said)
             if name in SAVED:
                 kept = json.load(open(f"{home}/settings.json"))
-                assert (kept["keep_minutes"], kept["skip_seconds"]) == SAVED[name], f"settings weren't saved: {kept}"
+                assert SAVED[name].items() <= kept.items(), f"settings weren't saved: {kept}"
             results[name] = "ok"
         except (AssertionError, KeyError, subprocess.TimeoutExpired) as e:
             results[name] = f"FAILED {e!r}\n" + "\n".join(f"    {k}: {v}" for k, v in (said if "said" in locals() else {}).items())
@@ -156,8 +148,11 @@ def run(name, port, shots, results):
 def files(home): return [f for _, _, names in os.walk(f"{home}/videos") for f in names]
 
 
+def give_old_process_number_to_running_program(videos, old, running):
+    for f in os.listdir(videos): os.rename(f"{videos}/{f}", f"{videos}/{f.replace(str(old), str(running))}")
+
+
 def exits(how, port, _, results):
-    """Ends the app while it is saving, and checks that the video is gone."""
     name = f"exit by {how.name}"
     with silent_home() as home:
         env = {**os.environ, "STREAM_BUFFER_HOME": home}
@@ -171,9 +166,7 @@ def exits(how, port, _, results):
             app.send_signal(how)
             app.wait(10)
             if how == signal.SIGKILL:
-                # Another program may have the old process number by the next start. This one stands in for it.
-                for f in os.listdir(f"{home}/videos"):
-                    os.rename(f"{home}/videos/{f}", f"{home}/videos/{f.replace(str(app.pid), str(os.getpid()))}")
+                give_old_process_number_to_running_program(f"{home}/videos", app.pid, os.getpid())
                 assert start("1 quit").wait(10) == 0
             assert os.listdir(f"{home}/videos") == [], f"left behind: {os.listdir(home + '/videos')}"
             results[name] = "ok"
@@ -183,7 +176,6 @@ def exits(how, port, _, results):
 
 
 def burst(part, port, _, results):
-    """Quits at many moments while files are landing on disk as fast as they can."""
     left = []
     for i in range(10):
         with silent_home() as home:

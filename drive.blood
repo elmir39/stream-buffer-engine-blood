@@ -5,8 +5,8 @@
 /// Each line of the script is a time in seconds and a command:
 ///
 ///     2.0 click root/home/card/entry/watch     press and release at the middle of a control
-///     2.0 at 0.25 root/player/seek             the same, a quarter of the way across
-///     2.0 drag 0.8 root/player/seek            press in the middle, slide to that share, release
+///     2.0 at 0.25 root/below/bar/seek          the same, a quarter of the way across
+///     2.0 drag 0.8 root/below/bar/seek         press in the middle, slide to that share, release
 ///     2.0 wake                                 move the pointer, which brings the controls back
 ///     2.0 type kick.com/someone                type into the focused field
 ///     2.0 clear                                empty the link field
@@ -22,13 +22,10 @@ pub struct Script {
     steps: Vec<Step> = []
     next: u64 = 0
     began_ms: u64 = 0
-    /// A step named something that wasn't on the screen.
     failed: bool = false
 }
 
-/// Carries out the next step if it is due. Only one, so that the screen is redrawn before the next.
-/// Returns false when the script says to quit.
-pub fn Script.play(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>, mut sh: ui.Window, line: sbe.Timeline, now_ms: u64) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+pub fn Script.play_next_due_step(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>, mut sh: ui.Window, line: sbe.Timeline, now_ms: u64) -> bool needs { ui.WindowHost, std.sys.Stdio } {
     if p.began_ms == 0 { p.began_ms = now_ms }
     if p.next < p.steps.len() && now_ms - p.began_ms >= p.steps[p.next].at_ms {
         let s = p.steps[p.next].clone()

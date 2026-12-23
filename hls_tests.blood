@@ -1,6 +1,5 @@
 namespace sbe.hls
 
-// Cut down from a real Kick master playlist: quoted commas, unsorted attributes, subtitles.
 priv const KICK: str = r##"#EXTM3U
 #EXT-X-SESSION-DATA:DATA-ID="NODE",VALUE="x"
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="480p30",NAME="480p"
@@ -52,6 +51,6 @@ test "qualities without sound of their own are left out if they can be" {
     let apart = "#EXT-X-STREAM-INF:BANDWIDTH=9000,RESOLUTION=1920x1080,AUDIO=\"a\"\nhigh.m3u8\n"
     let whole = "#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=640x360\nlow.m3u8\n"
     let v = variants("$sound$apart$whole", "https://h/m.m3u8")
-    assert v.len() == 1 && v[0].height == 360 && !v[0].silent
-    assert variants("$sound$apart", "https://h/m.m3u8")[0].silent
+    assert v.len() == 1 && v[0].height == 360 && !v[0].sound_is_separate
+    assert variants("$sound$apart", "https://h/m.m3u8")[0].sound_is_separate
 }

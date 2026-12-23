@@ -1,13 +1,3 @@
-"""A pretend live stream on 127.0.0.1, for tests.
-
-Each second of video shows its own number, so a screenshot proves which moment is on screen.
-  /live.m3u8      live, two-second segments, the last 6 listed
-  /master.m3u8    the same stream in two qualities
-  /long.m3u8      live, with 54 seconds already listed
-  /ends.m3u8      stops being live after 16 seconds
-  /video.m3u8     a finished recording
-  /flaky.m3u8     live, but the network is down from second 8 to second 20
-"""
 import http.server, os, shutil, subprocess, sys, threading, time
 
 SECONDS, SEG, WINDOW = 120, 2, 6
@@ -26,8 +16,10 @@ def make(folder):
     [j.join() for j in jobs]
 
 
+def ignore_hang_ups(*_): pass
+
+
 def serve(folder, port=0):
-    # The clock starts with the first request, so a slow app start doesn't matter.
     began = None
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -71,8 +63,7 @@ def serve(folder, port=0):
             self.reply(200, "\n".join(out).encode())
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    # The app hangs up mid-download when it quits, which is not an error here.
-    server.handle_error = lambda *_: None
+    server.handle_error = ignore_hang_ups
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

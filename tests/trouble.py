@@ -1,10 +1,3 @@
-"""Runs the built app against streams and servers that misbehave, all scenarios at once.
-
-    python3 tests/trouble.py [scenario ...]
-
-Like e2e.py, this uses the real program without a window or sound. Takes about a minute.
-Set APP to test another build.
-"""
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import live_server
@@ -62,7 +55,7 @@ class Server:
                 self.end_headers()
                 self.wfile.write(body)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.handle_error = lambda *_: None
+        server.handle_error = live_server.ignore_hang_ups
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{server.server_address[1]}/x.m3u8"
 

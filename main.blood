@@ -1,10 +1,9 @@
-/// The window and the loop that ties the screen, the player and the downloader together.
 namespace sbe
 
-/// The one external texture, which shows the newest video frame.
 const VIDEO: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 const WIDTH: f32 = 1100.0
 const HEIGHT: f32 = 680.0
+const FULL_SCREEN_GAP_BELOW_NOTCH: f32 = 8.0
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, sbe.player.Vlc, std.sys.Host, std.tasks.PoolTasks } {
@@ -18,21 +17,19 @@ pub fn main() -> u8 {
     }
 }
 
-/// Runs the app until its window closes or `script` ends it. A normal run has an empty script.
 pub fn run(mode: ui.SurfaceMode, move script: sbe.drive.Script) -> u8 needs { ui.WindowHost, sbe.player.Vlc, std.sys.Host, std.tasks.Tasks } {
     let places = places()
     let signals = watch_signals()
     sbe.storage.sweep(places.videos)
     let name = "${std.sys.Process.pid()}"
-    let lock = sbe.storage.claim(places.videos, name)
+    let claimed = sbe.storage.claim(places.videos, name)
     let root = "${places.videos}/$name"
     let settings = load_settings(places.settings)
     let hub = std.sync.Shared.new_mutex<sbe.engine.Hub>(sbe.engine.Hub { root: root.clone(), yt_dlp: sbe.engine.find_yt_dlp(), keep: settings.keep_seconds(), max_height: settings.max_height })
     let code: u8 = 0
     scope {
-        // Two followers, so a new link doesn't wait for the last one's lookup to finish.
-        let f1 = fork { follower(hub.share()) }
-        let f2 = fork { follower(hub.share()) }
+        let current_link = fork { follower(hub.share()) }
+        let next_link = fork { follower(hub.share()) }
         let d1 = fork { downloader(hub.share()) }
         let d2 = fork { downloader(hub.share()) }
         let d3 = fork { downloader(hub.share()) }
@@ -40,17 +37,17 @@ pub fn run(mode: ui.SurfaceMode, move script: sbe.drive.Script) -> u8 needs { ui
         sbe.player.Vlc.close()
         sbe.engine.stop_saving(hub)
         sbe.storage.clear(places.videos, name)
-        // Downloads can take seconds to notice a cancel, and nothing is left to save.
-        std.sys.Process.exit(code)
-        f1.cancel(); f2.cancel(); d1.cancel(); d2.cancel(); d3.cancel()
+        exit_without_waiting_for_downloads(code)
+        current_link.cancel(); next_link.cancel(); d1.cancel(); d2.cancel(); d3.cancel()
     }
     std.sync.Shared.release_mutex(move hub)
-    if move lock is .Some(fd) { std.sys.close_quiet(move fd) }
+    claimed.release()
     if move signals is .Some(w) { w.close() catch { std.sys.IoError { .. } => () } }
     code
 }
 
-/// Control-C, a closed terminal and `kill` would end the app on the spot and leave its video behind.
+fn exit_without_waiting_for_downloads(code: u8) needs { std.sys.Process } { std.sys.Process.exit(code) }
+
 fn watch_signals() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
     try { .Some(std.sys.Signals.open([.Int, .Term, .Hup])?) } catch { std.sys.IoError { .. } => .None }
 }
@@ -95,10 +92,10 @@ priv fn show(
     let save_at: u64 = 0
     loop {
         let now_ms = std.sys.Clock.now() / 1_000_000
-        let size = { let out: [u8] = std.buf.slice_mut<u8>(mut pixels, 0, pixels.len()); sbe.player.Vlc.take(mut out) }
-        if size != 0 {
-            let w = size >> 32
-            let h = size & 0xffff_ffff
+        let packed_size = { let out: [u8] = std.buf.slice_mut<u8>(mut pixels, 0, pixels.len()); sbe.player.Vlc.take_frame(mut out) }
+        if packed_size != 0 {
+            let w = packed_size >> 32
+            let h = packed_size & 0xffff_ffff
             if sh.upload_external(VIDEO, std.buf.slice<u8>(pixels, 0, w * h * 4), w, h, ui.PixelOrder.Bgra8) {
                 app.image = ui.ImageId.external(VIDEO)
                 app.frame_w = w.to_f32()
@@ -108,15 +105,8 @@ priv fn show(
         }
         let report = sbe.player.report()
         let go_on = std.sync.Shared.with_mutex(hub, |mut h| {
-            let on = script.play(mut app, mut scene, mut sh, h.line, now_ms)
-            // A new link has to replace the timeline before anything reads it.
-            for act in app.acts {
-                if act is .Load { link } {
-                    h.load(link)
-                    // Only this loop creates folders, so none can appear after it has ended.
-                    std.sys.Fs.make_dir_all(h.folder()) catch { std.sys.IoError { .. } => () }
-                }
-            }
+            let on = script.play_next_due_step(mut app, mut scene, mut sh, h.line, now_ms)
+            switch_to_new_link(app, mut h)
             read_hub(mut app, h)
             app.tick(h.line, report, now_ms)
             h.focus = app.focus(h.line)
@@ -140,7 +130,6 @@ priv fn show(
             }
         }
         app.acts = []
-        // Dragging the volume asks for many saves, so they are gathered into one.
         if !saved && now_ms >= save_at {
             saved = true
             save_settings(settings_path, app.settings) catch { std.sys.IoError { .. } => app.say("Your settings couldn't be saved.") }
@@ -163,6 +152,15 @@ priv fn show(
     0
 }
 
+fn switch_to_new_link(app: App, mut h: sbe.engine.Hub) needs { std.sys.Fs } {
+    for act in app.acts {
+        if act is .Load { link } {
+            h.load(link)
+            std.sys.Fs.make_dir_all(h.folder()) catch { std.sys.IoError { .. } => () }
+        }
+    }
+}
+
 fn respond(mut app: App, line: Timeline, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if msg is .Fullscreen || (msg is .Click { twice: true } && !(app.menu is .Quality)) { cmds.fullscreen() }
     app.handle(line, move msg)
@@ -173,13 +171,11 @@ fn respond(mut app: App, line: Timeline, move msg: Msg, move cmds: ui.Cmds<Msg>)
 fn fills_display(scene: ui.Scene<Msg>, sh: ui.Window) -> bool needs { ui.WindowHost } {
     let .Some(d) = sh.window_display() else { return false }
     let vp = scene.draft.vp()
-    // On a Mac with a notch, a full screen window stops below it, a few points lower than the notch itself.
     let notch = d.safe_insets.lane(1)
-    let strip: f32 = if notch > 0.0 { notch + 8.0 } else { 1.0 }
+    let strip: f32 = if notch > 0.0 { notch + FULL_SCREEN_GAP_BELOW_NOTCH } else { 1.0 }
     vp.w >= d.frame.lane(2) - 1.0 && vp.h >= d.frame.lane(3) - strip
 }
 
-/// Copies what the screen shows about the download into the app.
 fn read_hub(mut app: App, h: sbe.engine.Hub) {
     if h.gen == 0 { return }
     app.stage = if app.no_player { .Failed { why: "VLC wasn't found. Install it in your Applications folder, then open this app again." } } else { h.stage.clone() }

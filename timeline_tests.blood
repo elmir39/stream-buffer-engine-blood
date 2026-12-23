@@ -59,6 +59,16 @@ test "a hole is as long as the missing segments usually are" {
     assert t.entries[3].start == 10.0
 }
 
+test "an id finds its own segment after missing segments, a restart and eviction" {
+    let t = Timeline {}
+    let _ = t.merge(live(100, 6), 0)
+    let _ = t.merge(live(109, 6), 0)
+    let _ = t.merge(live(1, 6), 0)
+    let _ = t.evict(28.0, 0)
+    assert t.entries[0].id > 1
+    for i in 0..t.entries.len() { assert t.find(t.entries[i].id) == .Some(i) }
+}
+
 test "skipping back crosses a hole" {
     let t = Timeline {}
     let _ = t.merge(live(0, 3), 0)
@@ -72,7 +82,7 @@ test "missed segments leave a hole in time and restart the clock" {
     let t = Timeline {}
     let _ = t.merge(live(0, 3), 0)
     let _ = t.merge(live(5, 2), 0)
-    assert t.entries[3].start == 10.0 && t.entries[3].cut
+    assert t.entries[3].start == 10.0 && t.entries[3].needs_new_player
     ready(mut t)
     assert t.feed(0) == Feed { until: 4, end: 6.0, closed: true }
     assert t.feed(3) == Feed { until: 6, end: 14.0, closed: false }
@@ -83,7 +93,7 @@ test "a restarted stream continues on the same timeline" {
     let t = Timeline {}
     let _ = t.merge(live(1000, 3), 0)
     assert t.merge(live(1, 2), 0) == 2
-    assert t.entries[3].start == 6.0 && t.entries[3].cut
+    assert t.entries[3].start == 6.0 && t.entries[3].needs_new_player
 }
 
 test "a restart is noticed even when the numbers drop only a little" {
@@ -92,7 +102,7 @@ test "a restart is noticed even when the numbers drop only a little" {
     assert t.merge(live(0, 2), 1000) == 0
     assert t.merge(live(0, 2), 2000) == 0
     assert t.merge(live(0, 3), 3000) == 3
-    assert t.entries[6].start == 12.0 && t.entries[6].cut
+    assert t.entries[6].start == 12.0 && t.entries[6].needs_new_player
 }
 
 test "a playlist that stays old is not a restart" {
@@ -107,7 +117,7 @@ test "another quality can number its segments differently" {
         let _ = t.merge(live(100, 6), 10_000)
         t.quality_changed()
         assert t.merge(live(first, 6), 11_900) == 1
-        assert t.entries[6].start == 12.0 && t.entries[6].uri == "s${first + 5}" && t.entries[6].cut
+        assert t.entries[6].start == 12.0 && t.entries[6].uri == "s${first + 5}" && t.entries[6].needs_new_player
         assert t.merge(live(first + 1, 6), 14_000) == 1 && t.end == 16.0
     }
 }
@@ -118,7 +128,7 @@ test "a change of quality right after a new segment repeats nothing" {
     t.quality_changed()
     assert t.merge(live(5000, 6), 10_500) == 0
     assert t.merge(live(5001, 6), 12_000) == 1
-    assert t.entries[6].cut && t.end == 14.0
+    assert t.entries[6].needs_new_player && t.end == 14.0
 }
 
 test "a slightly old playlist is not mistaken for a restart" {

@@ -41,7 +41,7 @@ test "a new link starts from nothing" {
 test "a web page is not taken for video" {
     for (text, want) in [("G@", true), ("\n <html>", false), ("{\"error\":1}", false), ("", false)] {
         let body = std.bytes.of_str(text)
-        assert is_video(body.view_of()) == want
+        assert could_be_video(body.view_of()) == want
     }
 }
 

@@ -11,6 +11,6 @@ test "settings survive a save and load" {
         std.sys.Fs.write(path, std.bytes.of_str("{ broken"))?
         assert load_settings(path) == Settings {}
         std.sys.Fs.write(path, std.bytes.of_str(r#"{"volume": 900, "skip_seconds": 0, "keep_minutes": 9999999}"#))?
-        assert load_settings(path) == Settings { volume: 100, skip_seconds: 1, keep_minutes: MAX_KEEP }
+        assert load_settings(path) == Settings { volume: 100, skip_seconds: 1, keep_minutes: MAX_KEEP_MINUTES }
     }
 }
