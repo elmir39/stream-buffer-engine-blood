@@ -5,7 +5,7 @@
 The app runs without a window or sound, but it is the real program: real downloads, real VLC,
 real clicks on the real screen. Takes about 40 seconds.
 """
-import json, os, re, signal, subprocess, sys, tempfile, threading, time
+import contextlib, json, os, re, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import live_server
 
@@ -122,13 +122,20 @@ def parse(text):
     return out
 
 
+@contextlib.contextmanager
+def silent_home(settings={}):
+    """A folder for one run of the app, with the sound off. The pretend stream has a steady tone."""
+    with tempfile.TemporaryDirectory() as home:
+        json.dump({"volume": 0, **settings}, open(f"{home}/settings.json", "w"))
+        yield home
+
+
 def run(name, port, shots, results):
     check, path, settings, script = SCENARIOS[name]
     url, second = (f"http://127.0.0.1:{port}/{p}.m3u8" for p in (path, "live"))
     script = script.replace("{url}", url).replace("{second}", second).replace("BAR", BAR).replace("PANEL", "root/settings/middle/panel").replace("WATCH", WATCH)
     script = re.sub(r"shot (\S+)", lambda m: f"shot {shots}/{m[1]}", script)
-    with tempfile.TemporaryDirectory() as home:
-        json.dump({"volume": 0, **settings}, open(f"{home}/settings.json", "w"))
+    with silent_home(settings) as home:
         open(f"{home}/script", "w").write(script)
         try:
             r = subprocess.run([APP, "--script", f"{home}/script"], env={**os.environ, "STREAM_BUFFER_HOME": home},
@@ -152,7 +159,7 @@ def files(home): return [f for _, _, names in os.walk(f"{home}/videos") for f in
 def exits(how, port, _, results):
     """Ends the app while it is saving, and checks that the video is gone."""
     name = f"exit by {how.name}"
-    with tempfile.TemporaryDirectory() as home:
+    with silent_home() as home:
         env = {**os.environ, "STREAM_BUFFER_HOME": home}
         def start(script):
             open(f"{home}/script", "w").write(script)
@@ -179,7 +186,7 @@ def burst(part, port, _, results):
     """Quits at many moments while files are landing on disk as fast as they can."""
     left = []
     for i in range(10):
-        with tempfile.TemporaryDirectory() as home:
+        with silent_home() as home:
             open(f"{home}/script", "w").write(OPEN.replace("{url}", f"http://127.0.0.1:{port}/video.m3u8") + f"{0.85 + 0.01 * (4 * i + part):.2f} quit")
             subprocess.run([APP, "--script", f"{home}/script"], env={**os.environ, "STREAM_BUFFER_HOME": home}, stderr=subprocess.DEVNULL, timeout=20)
             left += os.listdir(f"{home}/videos")

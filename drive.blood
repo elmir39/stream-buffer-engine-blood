@@ -26,10 +26,11 @@ pub struct Script {
     failed: bool = false
 }
 
-/// Carries out the steps that are due. Returns false when the script says to quit.
+/// Carries out the next step if it is due. Only one, so that the screen is redrawn before the next.
+/// Returns false when the script says to quit.
 pub fn Script.play(mut p: Script, mut app: sbe.App, mut scene: ui.Scene<sbe.Msg>, mut sh: ui.Window, line: sbe.Timeline, now_ms: u64) -> bool needs { ui.WindowHost, std.sys.Stdio } {
     if p.began_ms == 0 { p.began_ms = now_ms }
-    while p.next < p.steps.len() && now_ms - p.began_ms >= p.steps[p.next].at_ms {
+    if p.next < p.steps.len() && now_ms - p.began_ms >= p.steps[p.next].at_ms {
         let s = p.steps[p.next].clone()
         p.next += 1
         match s.verb {
